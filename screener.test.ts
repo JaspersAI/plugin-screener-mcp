@@ -8,6 +8,10 @@ import {
   extractPlanSummary,
   extractRowLocators,
   fitOutput,
+  followTurn,
+  guideStep,
+  latestGuideLine,
+  newTurnFollow,
   formatCell,
   inferColumns,
   isActiveRunStatus,
@@ -20,12 +24,14 @@ import {
   parseResultsPayload,
   parseRunResult,
   parseRunStatusPayload,
+  parseSessionEvents,
   parseSessionSnapshot,
   parseSkillsCatalog,
   parseStepDetailPayload,
   stepLabel,
   summarize,
   type Output,
+  type SessionEvent,
 } from './screener.ts'
 
 describe('parseRunResult and typed payload decoders', () => {
@@ -401,6 +407,8 @@ describe('citationPublishText, extractPlanSummary, fitOutput, and summarize', ()
       inspect_step_id: null,
       open_ticker: 'MSFT',
       last_reply: 'A very long explanation '.repeat(250),
+      guide_status: 'working',
+      guide_step: 'Weighing insider purchases against float. '.repeat(40),
       error: null,
     }
     assert.ok(byteLength(JSON.stringify(huge)) > OUTPUT_MAX_BYTES)
@@ -435,5 +443,90 @@ describe('citationPublishText, extractPlanSummary, fitOutput, and summarize', ()
     assert.match(line, /est\. \$1\.20 awaiting confirmation/)
     assert.match(line, /2 reused steps/)
     assert.match(line, /citations open for MSFT/)
+  })
+})
+
+describe('following a Guide turn by its session events', () => {
+  const ev = (seq: number, kind: string, payload: Record<string, unknown> = {}): SessionEvent => ({ seq, kind, payload })
+
+  it('parses screen_events and orders by seq, skipping malformed entries', () => {
+    const events = parseSessionEvents({
+      events: [
+        { seq: 3, event_kind: 'turn_completed', payload: { turn_id: 't1' } },
+        { seq: 1, event_kind: 'turn_started', payload: { turn_id: 't1' } },
+        { event_kind: 'no_seq' },
+        'junk',
+      ],
+    })
+    assert.deepEqual(
+      events.map((e) => [e.seq, e.kind]),
+      [
+        [1, 'turn_started'],
+        [3, 'turn_completed'],
+      ],
+    )
+  })
+
+  it('describes what the Guide did, and says nothing for events a person does not read', () => {
+    assert.equal(guideStep(ev(1, 'guide_thought', { text: 'Pharma first, then insider buying.' }))?.text, 'Pharma first, then insider buying.')
+    assert.equal(guideStep(ev(2, 'skill_activated', { skill_id: 'insider-cluster' }))?.text, 'Using the insider-cluster skill')
+    assert.equal(
+      guideStep(ev(3, 'tool_called', { tool: 'draft_and_ground', args: { instruction: 'Mid-cap pharma' } }))?.text,
+      'Drafting the screen: Mid-cap pharma',
+    )
+    assert.equal(guideStep(ev(4, 'tool_called', { tool: 'load_guide_skill', args: { skill_id: 'x' } })), null)
+    assert.equal(
+      guideStep(ev(5, 'core_step_succeeded', { data: { payload: { step_id: 'u_1234abcd', row_count: 1840 } } }))?.text,
+      `${stepLabel('u_1234abcd')}: 1,840 rows`,
+    )
+    assert.equal(guideStep(ev(6, 'guide_tool_error', { tool: 'run_preview', error: 'timeout' }))?.kind, 'error')
+    assert.equal(guideStep(ev(7, 'assistant_delta', { text: 'Done' })), null)
+    assert.equal(guideStep(ev(8, 'session_created')), null)
+  })
+
+  it('counts steps from the turn\'s own start, across pages, and ends on its own completion', () => {
+    let follow = newTurnFollow('t2')
+    follow = followTurn(follow, [
+      ev(1, 'turn_started', { turn_id: 't1' }),
+      ev(2, 'tool_called', { tool: 'run_preview', turn_id: 't1' }),
+      ev(3, 'turn_completed', { turn_id: 't1' }),
+      ev(4, 'turn_started', { turn_id: 't2' }),
+      ev(5, 'guide_thinking', { turn_id: 't2' }),
+    ])
+    assert.equal(follow.started, true)
+    assert.equal(follow.ended, null)
+    assert.deepEqual(follow.steps.map((s) => s.kind), ['thinking'])
+    assert.equal(latestGuideLine(follow.steps), 'Thinking')
+
+    follow = followTurn(follow, [
+      ev(5, 'guide_thinking', { turn_id: 't2' }), // a repeat of a page already read is passed over
+      ev(6, 'guide_thought', { text: 'Ground pharma by SIC.', turn_id: 't2' }),
+      ev(7, 'run_started', { run_kind: 'preview' }),
+      ev(8, 'guide_thinking', { turn_id: 't2' }),
+      ev(9, 'turn_completed', { turn_id: 't2' }),
+      ev(10, 'tool_called', { tool: 'run_preview', turn_id: 't3' }),
+    ])
+    assert.equal(follow.ended, 'completed')
+    assert.equal(follow.cursor, 9)
+    assert.deepEqual(
+      follow.steps.map((s) => s.text),
+      ['Thinking', 'Ground pharma by SIC.', 'Preview started', 'Thinking'],
+    )
+    assert.equal(latestGuideLine(follow.steps), 'Preview started')
+  })
+
+  it('ends a turn that failed, even one lost before it recorded its start', () => {
+    const follow = followTurn(newTurnFollow('t9'), [
+      ev(1, 'turn_failed', { turn_id: 't9', error: 'The Guide stopped before it finished.' }),
+    ])
+    assert.equal(follow.ended, 'failed')
+    assert.equal(follow.error, 'The Guide stopped before it finished.')
+  })
+
+  it('names a working Guide in the summary', () => {
+    assert.equal(
+      summarize({}, { guide_status: 'working', guide_step: 'Running the $0 preview' }),
+      'Screener · Guide working: Running the $0 preview',
+    )
   })
 })

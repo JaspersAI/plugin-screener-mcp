@@ -9,8 +9,9 @@ Coverage:
 
 How to drive this panel:
 - Do not build parallel tables or duplicate lists outside the screener panel. Drive the panel through its state.
-- To start a screen or send a follow-up refinement, set state.prompt to the plain-English request (and optionally state.guideSkill to a Guide Skill id). The panel immediately submits state.prompt to the Screening Guide Agent (screen_guide), clears state.prompt, grounds the criteria against Research Core, and runs a $0 quantitative preview.
-- Read panels/<id>/output for live state: session_id, revision_id, version, lifecycle_status, title, run_id, run_kind, run_status, matched_count, tickers, columns, steps, cost_estimate, diff, reused_step_ids, activated_skills, inspect_step_id, open_ticker, last_reply, and error.
+- To start a screen or send a follow-up refinement, set state.prompt to the plain-English request (and optionally state.guideSkill to a Guide Skill id). This is the only way to reach the Screening Guide Agent: the panel submits state.prompt, clears it, and shows the Guide's reasoning and each step (grounding, the $0 preview) as it works.
+- A Guide turn takes a minute or more. While output.guide_status is 'working' (output.guide_step says what it is doing), tell the user the Guide is working in the panel and end your reply; do not read the panel again in a loop and do not set state.prompt again. A prompt set while it works waits for the turn to end.
+- Read panels/<id>/output for live state: session_id, revision_id, version, lifecycle_status, title, run_id, run_kind, run_status, matched_count, tickers, columns, steps, cost_estimate, diff, reused_step_ids, activated_skills, inspect_step_id, open_ticker, last_reply, guide_status, guide_step, and error.
 - Leave state.sessionId, state.revisionId, and state.runId alone unless switching explicitly to an existing revision or run in the session.
 
 Preview-first workflow and cost confirmation:

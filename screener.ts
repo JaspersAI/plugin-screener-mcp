@@ -238,6 +238,10 @@ export interface Output {
   inspect_step_id: string | null
   open_ticker: string
   last_reply: string
+  /** 'working' while a Guide turn runs; it takes a minute or more and reports each step in the panel. */
+  guide_status: 'idle' | 'working'
+  /** The latest thing the working Guide reported, for the orchestrator; '' when idle. */
+  guide_step: string
   error: string | null
 }
 
@@ -431,6 +435,139 @@ export function parseSessionSnapshot(raw: Record<string, unknown>): SessionSnaps
     turns,
     last_event_seq: Math.max(0, Math.round(num(raw.last_event_seq) ?? 0)),
   }
+}
+
+/** One entry of a session's event log, as `screen_events` answers it. */
+export interface SessionEvent {
+  seq: number
+  kind: string
+  payload: Record<string, unknown>
+}
+
+export function parseSessionEvents(raw: Record<string, unknown>): SessionEvent[] {
+  const events: SessionEvent[] = []
+  for (const item of Array.isArray(raw.events) ? raw.events : []) {
+    if (!isRecord(item)) continue
+    const seq = num(item.seq)
+    const kind = str(item.event_kind)
+    if (seq === null || !kind) continue
+    events.push({ seq, kind, payload: isRecord(item.payload) ? item.payload : {} })
+  }
+  return events.sort((a, b) => a.seq - b.seq)
+}
+
+/** A line of what the Guide did. `thinking` marks a model round begun, worth showing only while it is the latest. */
+export interface GuideStep {
+  seq: number
+  kind: 'thinking' | 'thought' | 'step' | 'error'
+  text: string
+}
+
+const GUIDE_TOOL_LINES: Record<string, (args: Record<string, unknown>) => string | null> = {
+  list_guide_skills: () => 'Reading the guide skills',
+  load_guide_skill: () => null, // skill_activated says it, with the skill
+  draft_and_ground: (args) => {
+    const instruction = str(args.instruction)
+    return instruction ? `Drafting the screen: ${instruction}` : 'Drafting the screen'
+  },
+  run_preview: () => 'Running the $0 preview',
+  inspect_step: (args) => {
+    const stepId = str(args.step_id)
+    return stepId ? `Reading ${stepLabel(stepId)}` : 'Reading a step'
+  },
+  prepare_full_run: () => 'Estimating the full run',
+  get_results_summary: () => 'Reading the preview results',
+}
+
+/** What one session event says the Guide did, as a person reads it; null for an event that adds nothing to read. */
+export function guideStep(event: SessionEvent): GuideStep | null {
+  const { seq, kind, payload } = event
+  const line = (stepKind: GuideStep['kind'], text: string | null): GuideStep | null =>
+    text ? { seq, kind: stepKind, text } : null
+  switch (kind) {
+    case 'guide_thinking':
+      return line('thinking', 'Thinking')
+    case 'guide_thought':
+      return line('thought', str(payload.text))
+    case 'skill_activated':
+      return line('step', str(payload.skill_id) ? `Using the ${str(payload.skill_id)} skill` : null)
+    case 'tool_called': {
+      const tool = str(payload.tool) ?? ''
+      const describe = GUIDE_TOOL_LINES[tool]
+      return line('step', describe ? describe(isRecord(payload.args) ? payload.args : {}) : tool || null)
+    }
+    case 'guide_tool_error':
+      return line('error', `${str(payload.tool) ?? 'A tool'} failed: ${str(payload.error) ?? 'unknown error'}`)
+    case 'run_started':
+      return line('step', payload.run_kind === 'full' ? 'Full run started' : 'Preview started')
+    case 'core_step_succeeded': {
+      const data = isRecord(payload.data) && isRecord(payload.data.payload) ? payload.data.payload : {}
+      const stepId = str(data.step_id)
+      const rows = num(data.row_count)
+      if (!stepId) return null
+      return line('step', rows === null ? `${stepLabel(stepId)} done` : `${stepLabel(stepId)}: ${rows.toLocaleString('en-US')} rows`)
+    }
+    case 'core_run_completed': {
+      const data = isRecord(payload.data) && isRecord(payload.data.payload) ? payload.data.payload : {}
+      const rows = num(data.row_count)
+      return line('step', rows === null ? 'Preview finished' : `Preview finished: ${rows.toLocaleString('en-US')} matches`)
+    }
+    case 'core_run_failed':
+      return line('error', 'The preview run failed')
+    default:
+      return null
+  }
+}
+
+/** What is known so far of one Guide turn, from its session's events. */
+export interface TurnFollow {
+  turnId: string
+  /** The last event seq read; the next read asks for events after it. */
+  cursor: number
+  started: boolean
+  steps: GuideStep[]
+  ended: 'completed' | 'failed' | null
+  error: string | null
+}
+
+export function newTurnFollow(turnId: string): TurnFollow {
+  return { turnId, cursor: 0, started: false, steps: [], ended: null, error: null }
+}
+
+/**
+ * Folds a page of session events into `follow`. Steps count from the turn's own `turn_started`, so events of
+ * earlier turns in the session are passed over; it ends at `turn_completed` or `turn_failed` naming the turn.
+ */
+export function followTurn(follow: TurnFollow, events: readonly SessionEvent[]): TurnFollow {
+  let next = follow
+  for (const event of events) {
+    if (event.seq <= next.cursor || next.ended) continue
+    next = { ...next, cursor: event.seq }
+    const ofThisTurn = event.payload.turn_id === next.turnId
+    if (ofThisTurn && (event.kind === 'turn_completed' || event.kind === 'turn_failed')) {
+      next = {
+        ...next,
+        ended: event.kind === 'turn_completed' ? 'completed' : 'failed',
+        error: event.kind === 'turn_failed' ? (str(event.payload.error) ?? 'The Guide stopped before it finished.') : null,
+      }
+      continue
+    }
+    if (!next.started) {
+      if (ofThisTurn && event.kind === 'turn_started') next = { ...next, started: true }
+      continue
+    }
+    const step = guideStep(event)
+    if (step) next = { ...next, steps: [...next.steps, step] }
+  }
+  return next
+}
+
+/** The latest step worth naming, for the orchestrator: a reasoning summary or an action, not a bare "Thinking". */
+export function latestGuideLine(steps: readonly GuideStep[]): string {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (steps[i].kind !== 'thinking') return steps[i].text
+  }
+  return steps.length > 0 ? 'Thinking' : 'Starting'
 }
 
 export function parseGuideResponse(raw: Record<string, unknown>): GuideResponse {
@@ -1062,6 +1199,11 @@ export function fitOutput(output: Output): Output {
     }
   }
 
+  while (fitted.guide_step.length > 0 && byteLength(JSON.stringify(fitted)) > OUTPUT_MAX_BYTES) {
+    const target = Math.floor(fitted.guide_step.length * 0.6)
+    fitted = { ...fitted, guide_step: target <= 1 ? '' : `${fitted.guide_step.slice(0, target - 1)}…` }
+  }
+
   while (fitted.steps.length > 0 && byteLength(JSON.stringify(fitted)) > OUTPUT_MAX_BYTES) {
     fitted = { ...fitted, steps: fitted.steps.slice(0, -1) }
   }
@@ -1105,7 +1247,9 @@ export function summarize(state: Partial<State>, output: Partial<Output>): strin
   const label = output.title ? `Screener: "${output.title}"` : 'Screener'
   parts.push(output.version ? `${label} (v${output.version})` : label)
 
-  if (output.run_kind && output.run_status) {
+  if (output.guide_status === 'working') {
+    parts.push(output.guide_step ? `Guide working: ${output.guide_step}` : 'Guide working')
+  } else if (output.run_kind && output.run_status) {
     parts.push(`${output.run_kind} ${output.run_status}`)
   } else if (output.lifecycle_status) {
     parts.push(output.lifecycle_status)

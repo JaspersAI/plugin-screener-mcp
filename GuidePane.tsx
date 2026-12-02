@@ -3,6 +3,7 @@ import {
   extractPlanSummary,
   type CostEstimate,
   type GuideSkillInfo,
+  type GuideStep,
   type PreparedFullRun,
   type RevisionRecord,
   type RunRecord,
@@ -16,6 +17,10 @@ interface Props {
   revision: RevisionRecord | null
   activeRun: RunRecord | null
   turns: TurnRecord[]
+  /** What each turn's Guide did, step by step, as far as this view has followed it. */
+  stepsByTurn: Record<string, GuideStep[]>
+  /** The turn the Guide is working on, if any. */
+  workingTurnId: string | null
   pendingConfirmation: PreparedFullRun | null
   busyAction: string | null
   onSendGuide: (message: string) => void
@@ -32,6 +37,8 @@ export function GuidePane({
   revision,
   activeRun,
   turns,
+  stepsByTurn,
+  workingTurnId,
   pendingConfirmation,
   busyAction,
   onSendGuide,
@@ -46,12 +53,13 @@ export function GuidePane({
 
   const plan = extractPlanSummary(revision)
   const effectiveMode = revision ? mode : 'guide'
-  const isBusy = busyAction !== null
+  const isBusy = busyAction !== null || workingTurnId !== null
+  const stepCount = Object.values(stepsByTurn).reduce((n, steps) => n + steps.length, 0)
 
   useEffect(() => {
     const el = scrollRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [turns.length, pendingConfirmation?.revision_id])
+  }, [turns.length, stepCount, pendingConfirmation?.revision_id])
 
   const confirmation =
     pendingConfirmation ??
@@ -202,7 +210,8 @@ export function GuidePane({
                 ))}
               </div>
             )}
-            {turn.message && <div className="sc-turn-reply">{turn.message}</div>}
+            <TurnSteps steps={stepsByTurn[turn.turn_id] ?? []} working={turn.turn_id === workingTurnId} />
+            {turn.status !== 'running' && turn.message && <div className="sc-turn-reply">{turn.message}</div>}
             {turn.error && <div className="sc-error">{turn.error}</div>}
           </div>
         ))}
@@ -263,5 +272,43 @@ export function GuidePane({
         </div>
       </div>
     </aside>
+  )
+}
+
+/**
+ * A turn's steps as the Guide reported them. A bare "Thinking" only marks a model round begun, so it shows only
+ * while it is the latest step of the working turn; the reasoning summary that follows it says more.
+ */
+function TurnSteps({ steps, working }: { steps: GuideStep[]; working: boolean }): ReactElement | null {
+  const shown = steps.filter((step, idx) => step.kind !== 'thinking' || (working && idx === steps.length - 1))
+  if (shown.length === 0 && !working) return null
+  return (
+    <ol className="sc-turn-steps">
+      {shown.map((step, idx) => {
+        const live = working && idx === shown.length - 1
+        const [mark, symbol] =
+          step.kind === 'error'
+            ? ['sc-step-mark sc-mark-error', '×']
+            : live
+              ? ['sc-step-mark sc-mark-working', '']
+              : step.kind === 'step'
+                ? ['sc-step-mark sc-mark-done', '✓']
+                : ['sc-step-mark', '']
+        return (
+          <li key={step.seq} className={`sc-turn-step sc-turn-step-${step.kind}`}>
+            <span className={mark} aria-hidden="true">
+              {symbol}
+            </span>
+            <span>{step.kind === 'thinking' ? 'Thinking…' : step.text}</span>
+          </li>
+        )
+      })}
+      {working && shown.length === 0 && (
+        <li className="sc-turn-step">
+          <span className="sc-step-mark sc-mark-working" aria-hidden="true" />
+          <span>Starting…</span>
+        </li>
+      )}
+    </ol>
   )
 }

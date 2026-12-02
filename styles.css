@@ -321,6 +321,33 @@
   border-bottom: 0;
 }
 
+.sc-turn-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--jaspers-muted-foreground, #737373);
+}
+
+.sc-turn-step {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.sc-turn-step-thought {
+  font-style: italic;
+}
+
+.sc-turn-step-error {
+  color: var(--jaspers-destructive, #dc2626);
+}
+
 /* Composer */
 
 .sc-composer {

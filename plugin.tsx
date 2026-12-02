@@ -83,6 +83,8 @@ const OutputSchema = z.object({
   inspect_step_id: z.string().nullable(),
   open_ticker: z.string(),
   last_reply: z.string(),
+  guide_status: z.enum(['idle', 'working']),
+  guide_step: z.string(),
   error: z.string().nullable(),
 })
 
@@ -102,12 +104,22 @@ const session = defineSource({
   description: 'Restore a full screening session snapshot (revisions, runs, turns).',
 })
 
+// Only the view runs the Guide, from state.prompt: it starts a turn and follows the turn's events in the panel.
+// Offered to the orchestrator too, it was called beside the view and every request cost two Guide turns.
 const guide = defineSource({
   mcp: 'jaspers',
   tool: 'screen_guide',
   ttlMs: 0,
-  description:
-    'Send a plain-English screening request or follow-up to the Screening Guide Agent to draft, ground, and run a $0 quantitative preview. With a screener panel on screen, set its state.prompt instead.',
+  internal: true,
+  description: 'Start a Screening Guide Agent turn; it answers at once with the running turn.',
+})
+
+const events = defineSource({
+  mcp: 'jaspers',
+  tool: 'screen_events',
+  ttlMs: 0,
+  internal: true,
+  description: "Read a session's events after a seq: what a running Guide turn does, step by step.",
 })
 
 const preview = defineSource({
@@ -196,6 +208,7 @@ export default definePlugin({
         'screen_skills',
         'screen_session',
         'screen_guide',
+        'screen_events',
         'screen_preview',
         'screen_inspect_step',
         'screen_edit',
@@ -213,6 +226,7 @@ export default definePlugin({
     skills,
     session,
     guide,
+    events,
     preview,
     'inspect-step': inspectStep,
     edit,

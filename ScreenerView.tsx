@@ -16,9 +16,12 @@ import {
   citationPublishText,
   extractRowLocators,
   fitOutput,
+  followTurn,
   inferColumns,
   isActiveRunStatus,
   isTerminalRunStatus,
+  latestGuideLine,
+  newTurnFollow,
   parseCitationPassage,
   parseGuideResponse,
   parsePreparedFullRun,
@@ -27,6 +30,7 @@ import {
   parseRunRecord,
   parseRunResult,
   parseRunStatusPayload,
+  parseSessionEvents,
   parseSessionSnapshot,
   parseSkillsCatalog,
   parseStepDetailPayload,
@@ -34,6 +38,7 @@ import {
   type CitationPassage,
   type CostEstimate,
   type GuideSkillInfo,
+  type GuideStep,
   type PlanStepInfo,
   type PreparedFullRun,
   type PublishedCitationItem,
@@ -42,9 +47,11 @@ import {
   type RowData,
   type RunRecord,
   type SessionRecord,
+  type SessionSnapshot,
   type SortSpec,
   type State,
   type StepDetailPayload,
+  type TurnFollow,
   type TurnRecord,
 } from './screener'
 import './styles.css'
@@ -52,6 +59,13 @@ import './styles.css'
 const CONNECTION_ID = 'screener-mcp/jaspers'
 const PAGE_SIZE = 100
 const POLL_INTERVAL_MS = 2500
+// A Guide turn reports a step every few seconds; read its events often enough that each shows as it happens.
+const GUIDE_POLL_MS = 1200
+// Session events that change what the session snapshot holds (a revision, a run), so the funnel and plan
+// are read again while the turn still works.
+const SNAPSHOT_EVENTS: ReadonlySet<string> = new Set(['run_started', 'core_run_completed', 'core_run_failed'])
+const GUIDE_STEP_MAX_CHARS = 280
+const EVENTS_PAGE = 200
 const MAX_AUTO_CITATIONS = 12
 const EMPTY_ROWS: RowData[] = []
 
@@ -144,6 +158,9 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const [reusedStepIds, setReusedStepIds] = useState<string[]>([])
   const [activatedSkills, setActivatedSkills] = useState<string[]>([])
   const [lastReply, setLastReply] = useState<string>('')
+  const [stepsByTurn, setStepsByTurn] = useState<Record<string, GuideStep[]>>({})
+  const [workingTurnId, setWorkingTurnId] = useState<string | null>(null)
+  const followRef = useRef<TurnFollow | null>(null)
   const [pendingConfirmation, setPendingConfirmation] = useState<PreparedFullRun | null>(null)
 
   const [resultsPayload, setResultsPayload] = useState<ResultsPayload | null>(null)
@@ -194,7 +211,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   }, [bridge, connReady])
 
   const refreshSession = useCallback(
-    async (targetSessionId: string, syncSelection = false): Promise<void> => {
+    async (targetSessionId: string, syncSelection = false): Promise<SessionSnapshot | null> => {
       try {
         const raw = await callSource(bridge, 'screener-mcp/session', { session_id: targetSessionId }, { fresh: true })
         const snap = parseSessionSnapshot(raw)
@@ -206,7 +223,8 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         const latestTurn = snap.turns.at(-1)
         const activeRevId = revisionIdRef.current ?? snap.session?.latest_revision_id ?? snap.revisions[0]?.revision_id ?? null
         const activeRevSnap = activeRevId ? snap.revisions.find((r) => r.revision_id === activeRevId) : snap.revisions[0]
-        if (latestTurn) {
+        // A running turn's message is still the user's own; its reply comes when it ends.
+        if (latestTurn && latestTurn.status !== 'running') {
           if (latestTurn.message) setLastReply(latestTurn.message)
           if (latestTurn.activated_skills.length > 0) setActivatedSkills(latestTurn.activated_skills)
           if (
@@ -232,18 +250,30 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
           if (pickedRun && pickedRun !== curRun) patch.runId = pickedRun
           if (Object.keys(patch).length > 0) void writeState(patch)
         }
+        return snap
       } catch {
         // Gracefully tolerate missing/unreplicated session restore.
+        return null
       }
     },
     [bridge, writeState],
   )
 
-  // Restore session snapshot when sessionId is present on mount or changes.
+  const startFollowing = useCallback((turnId: string): void => {
+    followRef.current = newTurnFollow(turnId)
+    setStepsByTurn((prev) => ({ ...prev, [turnId]: prev[turnId] ?? [] }))
+    setWorkingTurnId(turnId)
+  }, [])
+
+  // Restore session snapshot when sessionId is present on mount or changes, and go on following a Guide
+  // turn still running in it (one started before the panel was reloaded).
   useEffect(() => {
     if (!connReady || !sessionId) return
-    void refreshSession(sessionId, true)
-  }, [connReady, sessionId, refreshSession])
+    void refreshSession(sessionId, true).then((snap) => {
+      const running = snap?.turns.find((t) => t.status === 'running')
+      if (running && !followRef.current) startFollowing(running.turn_id)
+    })
+  }, [connReady, sessionId, refreshSession, startFollowing])
 
   const activeRevision = useMemo(() => {
     if (revisionId) {
@@ -269,13 +299,40 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     return match?.screen_run_id ?? runs.find((r) => r.run_kind === 'preview' && r.status === 'succeeded')?.screen_run_id ?? null
   }, [runs, activeRevision?.revision_id])
 
-  // Submit a message to the Screening Guide Agent (`screen_guide`).
+  // What a finished Guide turn produced: its revision and preview become the panel's, its reply the last reply.
+  const applyFinishedTurn = useCallback(
+    async (targetSessionId: string, turnId: string): Promise<void> => {
+      const snap = await refreshSession(targetSessionId, false)
+      const turn = snap?.turns.find((t) => t.turn_id === turnId)
+      if (!turn) return
+      if (turn.status === 'failed') {
+        setError(turn.error ?? 'The Guide stopped before it finished.')
+        return
+      }
+      if (turn.message) setLastReply(turn.message)
+      if (turn.activated_skills.length > 0) setActivatedSkills(turn.activated_skills)
+      if (turn.pending_confirmation) setPendingConfirmation(turn.pending_confirmation)
+      const patch: Partial<State> = {}
+      if (turn.created_revision_id) patch.revisionId = turn.created_revision_id
+      if (turn.preview_run_id) {
+        patch.runId = turn.preview_run_id
+        patch.inspectStepId = null
+        patch.page = 0
+      }
+      if (Object.keys(patch).length > 0) await writeState(patch)
+      setPollTrigger((n) => n + 1)
+      setResultsNonce((n) => n + 1)
+    },
+    [refreshSession, writeState],
+  )
+
+  // Start a Guide turn (`screen_guide`). It answers at once; the turn is followed by its events below.
   const handleSendGuide = useCallback(
     async (message: string): Promise<void> => {
       const cleaned = message.trim()
       if (!cleaned) return
       setError(null)
-      setBusyAction('Guide agent drafting and previewing…')
+      setBusyAction('Starting the Guide…')
       try {
         const args: Record<string, unknown> = { message: cleaned }
         if (sessionId) args.session_id = sessionId
@@ -283,63 +340,79 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         const raw = await callSource(bridge, 'screener-mcp/guide', args, { fresh: true })
         const res = parseGuideResponse(raw)
         const nextSessionId = res.session_id ?? sessionId
-
-        if (res.reply) setLastReply(res.reply)
-        if (res.activated_skills.length > 0) setActivatedSkills(res.activated_skills)
-        if (res.pending_confirmation) setPendingConfirmation(res.pending_confirmation)
-
-        if (res.turn) {
-          setTurns((prev) => upsertById(prev, res.turn!, (t) => t.turn_id, false))
-        } else {
-          const synthetic: TurnRecord = {
-            turn_id: `local_${Date.now()}`,
-            session_id: nextSessionId ?? '',
-            role: 'assistant',
-            status: 'completed',
-            message: res.reply,
-            user_message: cleaned,
-            activated_skills: res.activated_skills,
-            created_revision_id: res.created_revision_id,
-            preview_run_id: res.preview_run_id,
-            pending_confirmation: res.pending_confirmation,
-            error: null,
-            created_at: new Date().toISOString(),
-            finished_at: new Date().toISOString(),
-          }
-          setTurns((prev) => [...prev, synthetic])
-        }
-
-        const patch: Partial<State> = {}
-        if (nextSessionId && nextSessionId !== sessionId) patch.sessionId = nextSessionId
-        if (res.created_revision_id) patch.revisionId = res.created_revision_id
-        if (res.preview_run_id) {
-          patch.runId = res.preview_run_id
-          patch.inspectStepId = null
-          patch.page = 0
-        }
-        if (Object.keys(patch).length > 0) await writeState(patch)
-        if (nextSessionId) await refreshSession(nextSessionId, false)
-        setPollTrigger((n) => n + 1)
-        setResultsNonce((n) => n + 1)
+        if (!res.turn || !nextSessionId) throw new Error('The Guide did not start a turn.')
+        const turn = res.turn
+        setTurns((prev) => upsertById(prev, turn, (t) => t.turn_id, false))
+        if (turn.status === 'running') startFollowing(turn.turn_id)
+        if (nextSessionId !== sessionId) await writeState({ sessionId: nextSessionId })
+        if (turn.status !== 'running') await applyFinishedTurn(nextSessionId, turn.turn_id)
       } catch (err) {
         setError(errorMessage(err))
       } finally {
         setBusyAction(null)
       }
     },
-    [bridge, guideSkill, refreshSession, sessionId, writeState],
+    [applyFinishedTurn, bridge, guideSkill, sessionId, startFollowing, writeState],
   )
+
+  // Follow the working Guide turn by its session events: each step shows as it is reported, the plan and
+  // funnel are read again when a run starts or ends, and the turn's result is applied when it ends.
+  useEffect(() => {
+    if (!connReady || !sessionId || !workingTurnId) return
+    const targetSessionId = sessionId
+    const turnId = workingTurnId
+    let live = true
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const pollOnce = async (): Promise<void> => {
+      const follow = followRef.current?.turnId === turnId ? followRef.current : newTurnFollow(turnId)
+      try {
+        const raw = await callSource(
+          bridge,
+          'screener-mcp/events',
+          { session_id: targetSessionId, after_seq: follow.cursor, limit: EVENTS_PAGE },
+          { fresh: true },
+        )
+        if (!live) return
+        const events = parseSessionEvents(raw)
+        const next = followTurn(follow, events)
+        followRef.current = next
+        setStepsByTurn((prev) => ({ ...prev, [turnId]: next.steps }))
+        if (next.ended) {
+          await applyFinishedTurn(targetSessionId, turnId)
+          if (!live) return
+          followRef.current = null
+          setWorkingTurnId(null)
+          return
+        }
+        if (events.some((e) => SNAPSHOT_EVENTS.has(e.kind))) void refreshSession(targetSessionId, false)
+        // A full page means more is waiting (a long session's earlier events): read on at once.
+        if (events.length >= EVENTS_PAGE) {
+          timer = setTimeout(() => void pollOnce(), 0)
+          return
+        }
+      } catch {
+        // A failed read is tried again on the next tick; the turn goes on server-side either way.
+      }
+      if (live) timer = setTimeout(() => void pollOnce(), GUIDE_POLL_MS)
+    }
+    void pollOnce()
+    return () => {
+      live = false
+      if (timer) clearTimeout(timer)
+    }
+  }, [applyFinishedTurn, bridge, connReady, refreshSession, sessionId, workingTurnId])
 
   // Watch state.prompt: when Terminal's assistant (or initial placement) sets it, clear immediately and submit.
   useEffect(() => {
     const cleaned = prompt.trim()
-    if (!connReady || !cleaned || promptInFlightRef.current) return
+    // A prompt set while the Guide works waits for the turn to end: a session runs one turn at a time.
+    if (!connReady || !cleaned || promptInFlightRef.current || workingTurnId) return
     promptInFlightRef.current = true
     setPrompt('')
     void handleSendGuide(cleaned).finally(() => {
       promptInFlightRef.current = false
     })
-  }, [connReady, prompt, setPrompt, handleSendGuide])
+  }, [connReady, prompt, setPrompt, handleSendGuide, workingTurnId])
 
   // Edit plan directly (`screen_edit`) and immediately run a $0 preview (`screen_preview`).
   const handleSendEdit = useCallback(
@@ -802,6 +875,8 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       inspect_step_id: inspectStepId,
       open_ticker: openTicker,
       last_reply: lastReply,
+      guide_status: workingTurnId ? 'working' : 'idle',
+      guide_step: workingTurnId ? latestGuideLine(stepsByTurn[workingTurnId] ?? []).slice(0, GUIDE_STEP_MAX_CHARS) : '',
       error,
     })
   }, [
@@ -823,6 +898,8 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     activatedSkills,
     openTicker,
     lastReply,
+    workingTurnId,
+    stepsByTurn,
     error,
   ])
 
@@ -1040,6 +1117,8 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
             revision={activeRevision}
             activeRun={activeRun}
             turns={turns}
+            stepsByTurn={stepsByTurn}
+            workingTurnId={workingTurnId}
             pendingConfirmation={pendingConfirmation}
             busyAction={busyAction}
             onSendGuide={(msg) => void handleSendGuide(msg)}
