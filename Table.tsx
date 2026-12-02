@@ -1,137 +1,177 @@
 import type { ReactElement } from 'react'
-import { cellText, fieldLabel, readingAt, signOf, verificationMark, type CompanyResult, type Criterion, type Field, type Sort } from './screener'
-
-// The table: the company, a run's verdicts when there is one, then the fields filtered, sorted and
-// asked for. A header sorts, and sorting is the server's job — the sort goes into the panel's
-// state, the state into the source's arguments — so a click here is a change of state like any the
-// orchestrator makes.
+import {
+  cellSign,
+  columnLabel,
+  extractRowLocators,
+  formatCell,
+  isNumericColumn,
+  type RowData,
+  type SortSpec,
+  type TickerDiff,
+} from './screener'
 
 interface Props {
-  rows: Record<string, unknown>[]
+  rows: RowData[]
   columns: string[]
-  fields: Map<string, Field>
-  sort: Sort
-  onSort: (field: string) => void
-  /** Nothing is drawn as empty while the first run is still out. */
+  sort: SortSpec | null
+  sortable: boolean
+  onSort: (column: string) => void
   loading: boolean
-  /** The rows are of the list before the one a call is out for. */
   stale: boolean
-  /** What an empty table says: that nothing matches, or that a verdict filter hides what does. */
   empty: string
-  /** A qualitative run's criteria and what it found, by CIK. */
-  run: { criteria: Criterion[]; results: Map<number, CompanyResult> } | null
-  /** The ticker whose evidence is open. */
-  open: string
-  onOpen: (ticker: string) => void
+  diff: TickerDiff | null
+  openTicker: string
+  onOpenTicker: (ticker: string) => void
 }
 
-export function Table({ rows, columns, fields, sort, onSort, loading, stale, empty, run, open, onOpen }: Props): ReactElement {
+export function Table({
+  rows,
+  columns,
+  sort,
+  sortable,
+  onSort,
+  loading,
+  stale,
+  empty,
+  diff,
+  openTicker,
+  onOpenTicker,
+}: Props): ReactElement {
+  const addedSet = new Set(diff?.added_tickers ?? [])
+  const removedTickers = diff?.removed_tickers ?? []
+  const numericCols = new Set(columns.filter((col) => isNumericColumn(col, rows)))
+
   return (
     <div className={stale ? 'sc-table-wrap sc-stale' : 'sc-table-wrap'}>
       <table className="sc-table">
         <thead>
           <tr>
             <th className="sc-company">Company</th>
-            {run && <th className="sc-verdict-head">Verdict</th>}
-            {run?.criteria.map((criterion) => (
-              <th key={criterion.id} className="sc-verdict-head" title={criterion.question}>
-                {criterion.id}
-              </th>
-            ))}
-            {columns.map((column) => {
-              const field = fields.get(column)
+            {columns.map((col) => {
+              const numeric = numericCols.has(col)
+              const activeSort = sort?.column === col
+              const arrow = activeSort ? (sort.direction === 'desc' ? ' ↓' : ' ↑') : ''
               return (
-                <th key={column} className="sc-num" title={field?.description}>
-                  {/* The server refuses a sort on a list, so its header is not a button. */}
-                  {field && !field.sortable ? (
-                    <span className="sc-sort">{fieldLabel(column)}</span>
-                  ) : (
-                    <button type="button" className="sc-sort" onClick={() => onSort(column)}>
-                      {fieldLabel(column)}
-                      {sort.field === column ? (sort.dir === 'desc' ? ' ↓' : ' ↑') : ''}
+                <th key={col} className={numeric ? 'sc-num' : 'sc-text-col'}>
+                  {sortable ? (
+                    <button
+                      type="button"
+                      className={numeric ? 'sc-sort' : 'sc-sort sc-sort-left'}
+                      onClick={() => onSort(col)}
+                    >
+                      {columnLabel(col)}
+                      {arrow}
                     </button>
+                  ) : (
+                    <span className={numeric ? 'sc-sort sc-sort-static' : 'sc-sort sc-sort-left sc-sort-static'}>
+                      {columnLabel(col)}
+                    </span>
                   )}
                 </th>
               )
             })}
+            <th className="sc-cite-col">Cite</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((row, index) => {
-            const ticker = typeof row.ticker === 'string' ? row.ticker : null
-            const result = run?.results.get(Number(row.cik))
+            const ticker = typeof row.ticker === 'string' && row.ticker.trim() ? row.ticker.trim() : null
+            const legalName = typeof row.legal_name === 'string' ? row.legal_name : typeof row.name === 'string' ? row.name : ''
+            const sector = typeof row.sector === 'string' ? row.sector : ''
+            const locators = extractRowLocators(row)
+            const isAdded = ticker !== null && addedSet.has(ticker)
+            const isOpen = ticker !== null && ticker === openTicker
+            const key = String(row.issuer_id ?? ticker ?? index)
+
             return (
-              <tr key={String(row.cik ?? ticker ?? index)} className={ticker !== null && ticker === open ? 'sc-row-open' : undefined}>
+              <tr key={key} className={isOpen ? 'sc-row-open' : undefined}>
                 <td className="sc-company">
-                  {result && ticker ? (
-                    <button type="button" className="sc-ticker sc-ticker-open" title="Show the evidence" onClick={() => onOpen(ticker)}>
-                      {ticker}
-                    </button>
-                  ) : (
-                    <span className="sc-ticker">{ticker ?? '—'}</span>
+                  <div className="sc-company-top">
+                    {isAdded && (
+                      <span className="sc-diff-badge sc-diff-add" title="Added compared to baseline run">
+                        +
+                      </span>
+                    )}
+                    {ticker ? (
+                      <button
+                        type="button"
+                        className="sc-ticker sc-ticker-open"
+                        title="Open company details and verified citations"
+                        onClick={() => onOpenTicker(ticker)}
+                      >
+                        {ticker}
+                      </button>
+                    ) : (
+                      <span className="sc-ticker">—</span>
+                    )}
+                  </div>
+                  {(legalName || sector) && (
+                    <span className="sc-name" title={legalName || sector}>
+                      {legalName || columnLabel(sector)}
+                    </span>
                   )}
-                  <span className="sc-name" title={typeof row.sic_description === 'string' ? row.sic_description : undefined}>
-                    {String(row.name ?? '')}
-                  </span>
                 </td>
-                {run && <Verdict result={result} />}
-                {run?.criteria.map((criterion) => <CriterionCell key={criterion.id} result={result} id={criterion.id} />)}
-                {columns.map((column) => {
-                  const sign = signOf(column, row[column])
+
+                {columns.map((col) => {
+                  const val = row[col]
+                  const text = formatCell(col, val)
+                  const sign = cellSign(col, val)
+                  const numeric = numericCols.has(col)
+                  const cls = [
+                    numeric ? 'sc-num' : 'sc-text-cell',
+                    sign ? `sc-${sign}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
                   return (
-                    <td key={column} className={sign ? `sc-num sc-${sign}` : 'sc-num'}>
-                      {cellText(row[column], fields.get(column))}
+                    <td key={col} className={cls} title={text.length > 40 ? text : undefined}>
+                      {text}
                     </td>
                   )
                 })}
+
+                <td className="sc-cite-col">
+                  {ticker && locators.length > 0 ? (
+                    <button
+                      type="button"
+                      className={isOpen ? 'sc-cite-btn sc-on' : 'sc-cite-btn'}
+                      title={`Inspect ${locators.length} source locator${locators.length === 1 ? '' : 's'}`}
+                      onClick={() => onOpenTicker(ticker)}
+                    >
+                      {locators.length}
+                    </button>
+                  ) : (
+                    <span className="sc-status">—</span>
+                  )}
+                </td>
               </tr>
             )
           })}
+
+          {removedTickers.map((ticker) => (
+            <tr key={`removed-${ticker}`} className="sc-row-removed">
+              <td className="sc-company">
+                <div className="sc-company-top">
+                  <span className="sc-diff-badge sc-diff-rem" title="Removed compared to baseline run">
+                    −
+                  </span>
+                  <span className="sc-ticker">{ticker}</span>
+                </div>
+                <span className="sc-name">Removed from baseline run</span>
+              </td>
+              {columns.map((col) => (
+                <td key={col} className={numericCols.has(col) ? 'sc-num sc-status' : 'sc-text-cell sc-status'}>
+                  —
+                </td>
+              ))}
+              <td className="sc-cite-col">
+                <span className="sc-status">—</span>
+              </td>
+            </tr>
+          ))}
         </tbody>
       </table>
-      {rows.length === 0 && !loading && <p className="sc-empty">{empty}</p>}
+      {rows.length === 0 && removedTickers.length === 0 && !loading && <p className="sc-empty">{empty}</p>}
     </div>
-  )
-}
-
-/** A company's verdict over all its criteria, or where it is in the run. */
-function Verdict({ result }: { result: CompanyResult | undefined }): ReactElement {
-  if (!result) return <td className="sc-verdict sc-status">—</td>
-  if (result.status === 'error') {
-    return (
-      <td className="sc-verdict sc-error" title={result.error ?? undefined}>
-        error
-      </td>
-    )
-  }
-  if (result.status !== 'done') return <td className="sc-verdict sc-status">{result.status === 'running' ? <Reading step={result.step} /> : 'queued'}</td>
-  const verdict = result.verdict ?? 'unverified'
-  return <td className={`sc-verdict sc-v-${verdict}`}>{verdict}</td>
-}
-
-/** A company being read: the steps behind it and the one it is in, where the server says which. */
-function Reading({ step }: { step: string | null }): ReactElement {
-  const reading = readingAt(step)
-  if (!reading) return <>reading…</>
-  return (
-    <span className="sc-rail" title={`Step ${reading.at + 1} of ${reading.of} of reading a company`}>
-      {Array.from({ length: reading.of }, (_, at) => (
-        <i key={at} className={at < reading.at ? 'sc-rail-done' : at === reading.at ? 'sc-rail-now' : undefined} />
-      ))}
-      {reading.word}
-    </span>
-  )
-}
-
-/** One criterion's answer; a verification that did not hold is marked, with what was wrong as its tooltip. */
-function CriterionCell({ result, id }: { result: CompanyResult | undefined; id: string }): ReactElement {
-  const answer = result?.criteria.find((criterion) => criterion.id === id)
-  if (!answer) return <td className="sc-verdict sc-status">—</td>
-  const mark = verificationMark(answer.verification)
-  return (
-    <td className={`sc-verdict sc-v-${answer.verdict}`} title={mark ?? answer.rationale}>
-      {answer.verdict}
-      {mark && <span className="sc-mark"> !</span>}
-    </td>
   )
 }
