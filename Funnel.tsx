@@ -1,7 +1,8 @@
 import type { ReactElement } from 'react'
-import { stepLabel, type PlanStepInfo, type RunRecord, type StepStatus } from './screener'
+import type { PlanStepInfo, RunRecord, StepStatus } from './screener'
 
 interface Props {
+  /** The plan's steps in order, each with what the run has reported of it. */
   steps: PlanStepInfo[]
   run: RunRecord | null
   inspectStepId: string | null
@@ -27,18 +28,10 @@ export function Funnel({ steps, run, inspectStepId, onInspectStep }: Props): Rea
   if (steps.length === 0 && !run) return null
 
   const totalCost = run ? run.spent_usd : steps.reduce((sum, step) => sum + step.cost_usd, 0)
-  const costLabel =
-    run?.run_kind === 'preview'
-      ? '$0.00 preview'
-      : totalCost > 0
-        ? `$${totalCost.toFixed(2)} spent`
-        : run?.run_kind === 'full'
-          ? '$0.00 full'
-          : null
 
   return (
-    <div className="sc-funnel-bar" aria-label="Execution steps">
-      <div className="sc-funnel-steps">
+    <div className="sc-funnel-bar" aria-label="Plan steps">
+      <ol className="sc-funnel-steps">
         {steps.map((step) => {
           const active = inspectStepId === step.step_id
           const progressText =
@@ -47,29 +40,35 @@ export function Funnel({ steps, run, inspectStepId, onInspectStep }: Props): Rea
               : step.row_count !== null
                 ? step.row_count.toLocaleString('en-US')
                 : null
+          const className = [
+            'sc-step-pill',
+            active ? 'sc-step-pill-active' : '',
+            step.status === 'pending' ? 'sc-step-pill-pending' : '',
+          ]
+            .filter(Boolean)
+            .join(' ')
           return (
-            <button
-              key={step.step_id}
-              type="button"
-              className={active ? 'sc-step-pill sc-step-pill-active' : 'sc-step-pill'}
-              title={`Inspect step ${step.step_id} (${step.status})`}
-              onClick={() => onInspectStep(active ? null : step.step_id)}
-            >
-              <span className={markClass(step.status)} aria-hidden="true">
-                {markSymbol(step.status)}
-              </span>
-              <span className="sc-step-pill-label">{stepLabel(step)}</span>
-              {progressText !== null && <span className="sc-step-pill-count">{progressText}</span>}
-              {step.reused && <span className="sc-reused-tag">reused</span>}
-            </button>
+            <li key={step.step_id}>
+              <button
+                type="button"
+                className={className}
+                // A step's rows come from a run: a plan not yet run has none to show.
+                disabled={!run}
+                title={`${step.label} (${step.step_id}): ${step.reused ? 'reused' : step.status}`}
+                onClick={() => onInspectStep(active ? null : step.step_id)}
+              >
+                <span className={markClass(step.status)} aria-hidden="true">
+                  {markSymbol(step.status)}
+                </span>
+                <span className="sc-step-pill-label">{step.label}</span>
+                {progressText !== null && <span className="sc-step-pill-count">{progressText}</span>}
+                {step.reused && <span className="sc-reused-tag">reused</span>}
+              </button>
+            </li>
           )
         })}
-        {steps.length === 0 && run && (
-          <span className="sc-status">
-            {run.run_kind} run · {run.status}
-          </span>
-        )}
-      </div>
+        {steps.length === 0 && run && <li className="sc-status">Run {run.status}</li>}
+      </ol>
 
       <div className="sc-funnel-right">
         {inspectStepId && (
@@ -77,7 +76,7 @@ export function Funnel({ steps, run, inspectStepId, onInspectStep }: Props): Rea
             Back to final results
           </button>
         )}
-        {costLabel && <span className="sc-spend">{costLabel}</span>}
+        {totalCost > 0 && <span className="sc-spend">${totalCost.toFixed(2)} spent</span>}
       </div>
     </div>
   )

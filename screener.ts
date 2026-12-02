@@ -2,8 +2,6 @@
 // and orchestrator output fitting for the Research Core Screener BFF plugin.
 // No React and no SDK imports: tested directly under Node's test runner.
 
-export type RunKind = 'preview' | 'full'
-
 export type RunStatus = 'submitting' | 'queued' | 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled'
 
 export type StepStatus = 'pending' | 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled'
@@ -20,22 +18,6 @@ export interface SkillsCatalog {
   reader: GuideSkillInfo[]
 }
 
-export interface CostEstimate {
-  preview_cost_usd: number
-  full_estimated_cost_usd: number
-  estimated_qual_companies: number
-  reused_step_ids: string[]
-  requires_confirmation: boolean
-}
-
-export interface PreparedFullRun {
-  revision_id: string
-  lifecycle_status: string
-  cost_estimate: CostEstimate
-  parent_core_run_id: string | null
-  reused_step_ids: string[]
-}
-
 export interface TurnRecord {
   turn_id: string
   session_id: string
@@ -45,8 +27,7 @@ export interface TurnRecord {
   user_message: string | null
   activated_skills: string[]
   created_revision_id: string | null
-  preview_run_id: string | null
-  pending_confirmation: PreparedFullRun | null
+  screen_run_id: string | null
   error: string | null
   created_at: string | null
   finished_at: string | null
@@ -56,6 +37,8 @@ export interface PlanStepInfo {
   step_id: string
   type: string
   op: string | null
+  /** What the step does, as a person reads it. */
+  label: string
   status: StepStatus
   total: number
   succeeded: number
@@ -76,7 +59,9 @@ export interface RevisionRecord {
   lifecycle_status: string
   draft_spec: Record<string, unknown> | null
   grounded_spec: Record<string, unknown> | null
-  cost_estimate: CostEstimate | null
+  /** The Research Core plan the revision runs: its `steps` leave out the steps reused from the parent run. */
+  compiled_plan: Record<string, unknown> | null
+  /** Steps reused from the parent run, as `screen_edit` reports them; a stored revision does not carry them. */
   reused_step_ids: string[]
   created_at: string | null
   updated_at: string | null
@@ -86,7 +71,6 @@ export interface RunRecord {
   screen_run_id: string
   session_id: string
   revision_id: string
-  run_kind: RunKind
   core_run_id: string | null
   parent_core_run_id: string | null
   status: RunStatus
@@ -120,8 +104,7 @@ export interface GuideResponse {
   reply: string
   activated_skills: string[]
   created_revision_id: string | null
-  preview_run_id: string | null
-  pending_confirmation: PreparedFullRun | null
+  screen_run_id: string | null
   turn: TurnRecord | null
 }
 
@@ -153,7 +136,6 @@ export interface RunStatusPayload {
   steps: PlanStepInfo[]
   rows: RowData[]
   citations: Record<string, unknown>[]
-  reused_step_ids: string[]
 }
 
 export interface StepDetailPayload {
@@ -225,13 +207,12 @@ export interface Output {
   lifecycle_status: string | null
   title: string
   run_id: string | null
-  run_kind: RunKind | null
   run_status: RunStatus | null
   matched_count: number | null
   tickers: string[]
   columns: string[]
+  /** The plan's steps in order, each with its live status as the run reports it. */
   steps: OutputStep[]
-  cost_estimate: CostEstimate | null
   diff: TickerDiff | null
   reused_step_ids: string[]
   activated_skills: string[]
@@ -306,35 +287,6 @@ export function parseSkillsCatalog(raw: Record<string, unknown>): SkillsCatalog 
   }
 }
 
-export function parseCostEstimate(raw: unknown): CostEstimate | null {
-  if (!isRecord(raw)) return null
-  const fullCost = num(raw.full_estimated_cost_usd)
-  const previewCost = num(raw.preview_cost_usd)
-  const qualCompanies = num(raw.estimated_qual_companies)
-  if (fullCost === null && previewCost === null && qualCompanies === null) return null
-  return {
-    preview_cost_usd: previewCost ?? 0,
-    full_estimated_cost_usd: fullCost ?? 0,
-    estimated_qual_companies: Math.max(0, Math.round(qualCompanies ?? 0)),
-    reused_step_ids: strArray(raw.reused_step_ids),
-    requires_confirmation: raw.requires_confirmation === true || (fullCost ?? 0) > 0,
-  }
-}
-
-export function parsePreparedFullRun(raw: unknown): PreparedFullRun | null {
-  if (!isRecord(raw)) return null
-  const revisionId = str(raw.revision_id)
-  const costEstimate = parseCostEstimate(raw.cost_estimate)
-  if (!revisionId || !costEstimate) return null
-  return {
-    revision_id: revisionId,
-    lifecycle_status: str(raw.lifecycle_status) ?? 'confirming_cost',
-    cost_estimate: costEstimate,
-    parent_core_run_id: str(raw.parent_core_run_id),
-    reused_step_ids: strArray(raw.reused_step_ids).length > 0 ? strArray(raw.reused_step_ids) : costEstimate.reused_step_ids,
-  }
-}
-
 export function parseTurnRecord(raw: unknown): TurnRecord | null {
   if (!isRecord(raw)) return null
   const turnId = str(raw.turn_id)
@@ -349,8 +301,7 @@ export function parseTurnRecord(raw: unknown): TurnRecord | null {
     user_message: str(meta.user_message) ?? (raw.role === 'user' ? str(raw.message) : null),
     activated_skills: strArray(raw.activated_skills),
     created_revision_id: str(meta.created_revision_id),
-    preview_run_id: str(meta.preview_run_id),
-    pending_confirmation: parsePreparedFullRun(meta.pending_confirmation),
+    screen_run_id: str(meta.screen_run_id),
     error: str(meta.error),
     created_at: str(raw.created_at),
     finished_at: str(raw.finished_at),
@@ -361,8 +312,6 @@ export function parseRevisionRecord(raw: unknown): RevisionRecord | null {
   if (!isRecord(raw)) return null
   const revisionId = str(raw.revision_id)
   if (!revisionId) return null
-  const costEstimate = parseCostEstimate(raw.cost_estimate)
-  const explicitReused = strArray(raw.reused_step_ids)
   return {
     revision_id: revisionId,
     session_id: str(raw.session_id) ?? '',
@@ -371,8 +320,8 @@ export function parseRevisionRecord(raw: unknown): RevisionRecord | null {
     lifecycle_status: str(raw.lifecycle_status) ?? 'grounded',
     draft_spec: isRecord(raw.draft_spec) ? raw.draft_spec : null,
     grounded_spec: isRecord(raw.grounded_spec) ? raw.grounded_spec : null,
-    cost_estimate: costEstimate,
-    reused_step_ids: explicitReused.length > 0 ? explicitReused : (costEstimate?.reused_step_ids ?? []),
+    compiled_plan: isRecord(raw.compiled_plan) ? raw.compiled_plan : null,
+    reused_step_ids: strArray(raw.reused_step_ids),
     created_at: str(raw.created_at),
     updated_at: str(raw.updated_at),
   }
@@ -382,8 +331,6 @@ export function parseRunRecord(raw: unknown): RunRecord | null {
   if (!isRecord(raw)) return null
   const screenRunId = str(raw.screen_run_id)
   if (!screenRunId) return null
-  const rawKind = str(raw.run_kind)
-  const runKind: RunKind = rawKind === 'full' ? 'full' : 'preview'
   const rawStatus = str(raw.status)?.toLowerCase() ?? 'queued'
   const normalized = rawStatus === 'completed' ? 'succeeded' : rawStatus
   const status: RunStatus = RUN_STATUSES.has(normalized) ? (normalized as RunStatus) : 'running'
@@ -391,7 +338,6 @@ export function parseRunRecord(raw: unknown): RunRecord | null {
     screen_run_id: screenRunId,
     session_id: str(raw.session_id) ?? '',
     revision_id: str(raw.revision_id) ?? '',
-    run_kind: runKind,
     core_run_id: str(raw.core_run_id),
     parent_core_run_id: str(raw.parent_core_run_id),
     status,
@@ -466,17 +412,20 @@ export interface GuideStep {
 const GUIDE_TOOL_LINES: Record<string, (args: Record<string, unknown>) => string | null> = {
   list_guide_skills: () => 'Reading the guide skills',
   load_guide_skill: () => null, // skill_activated says it, with the skill
-  draft_and_ground: (args) => {
+  plan_and_run: (args) => {
     const instruction = str(args.instruction)
-    return instruction ? `Drafting the screen: ${instruction}` : 'Drafting the screen'
+    return instruction ? `Planning and running the screen: ${instruction}` : 'Planning and running the screen'
   },
-  run_preview: () => 'Running the $0 preview',
-  inspect_step: (args) => {
-    const stepId = str(args.step_id)
-    return stepId ? `Reading ${stepLabel(stepId)}` : 'Reading a step'
-  },
-  prepare_full_run: () => 'Estimating the full run',
-  get_results_summary: () => 'Reading the preview results',
+}
+
+/** What a `core_*` session event carries of Core's own event: its `data`, or the `payload` inside it. */
+function coreStepData(payload: Record<string, unknown>): Record<string, unknown> {
+  const data = isRecord(payload.data) ? payload.data : {}
+  return isRecord(data.payload) ? data.payload : data
+}
+
+function matchesText(count: number | null): string {
+  return count === null ? '' : `: ${count.toLocaleString('en-US')} match${count === 1 ? '' : 'es'}`
 }
 
 /** What one session event says the Guide did, as a person reads it; null for an event that adds nothing to read. */
@@ -499,21 +448,22 @@ export function guideStep(event: SessionEvent): GuideStep | null {
     case 'guide_tool_error':
       return line('error', `${str(payload.tool) ?? 'A tool'} failed: ${str(payload.error) ?? 'unknown error'}`)
     case 'run_started':
-      return line('step', payload.run_kind === 'full' ? 'Full run started' : 'Preview started')
+      return line('step', 'Run started')
     case 'core_step_succeeded': {
-      const data = isRecord(payload.data) && isRecord(payload.data.payload) ? payload.data.payload : {}
+      const data = coreStepData(payload)
       const stepId = str(data.step_id)
       const rows = num(data.row_count)
       if (!stepId) return null
       return line('step', rows === null ? `${stepLabel(stepId)} done` : `${stepLabel(stepId)}: ${rows.toLocaleString('en-US')} rows`)
     }
-    case 'core_run_completed': {
-      const data = isRecord(payload.data) && isRecord(payload.data.payload) ? payload.data.payload : {}
-      const rows = num(data.row_count)
-      return line('step', rows === null ? 'Preview finished' : `Preview finished: ${rows.toLocaleString('en-US')} matches`)
-    }
-    case 'core_run_failed':
-      return line('error', 'The preview run failed')
+    case 'run_completed':
+      return line('step', `Run finished${matchesText(num(payload.matched_count))}`)
+    case 'run_partial':
+      return line('step', `Run finished in part${matchesText(num(payload.matched_count))}`)
+    case 'run_cancelled':
+      return line('step', 'Run cancelled')
+    case 'run_failed':
+      return line('error', 'The run failed')
     default:
       return null
   }
@@ -526,12 +476,15 @@ export interface TurnFollow {
   cursor: number
   started: boolean
   steps: GuideStep[]
+  /** The run the turn started, and its revision: the panel shows it at once, while the turn goes on. */
+  run: { screenRunId: string; revisionId: string | null } | null
   ended: 'completed' | 'failed' | null
   error: string | null
 }
 
-export function newTurnFollow(turnId: string): TurnFollow {
-  return { turnId, cursor: 0, started: false, steps: [], ended: null, error: null }
+/** `cursor` is a seq known to be before the turn began: its events are all read after it. */
+export function newTurnFollow(turnId: string, cursor = 0): TurnFollow {
+  return { turnId, cursor, started: false, steps: [], run: null, ended: null, error: null }
 }
 
 /**
@@ -556,10 +509,34 @@ export function followTurn(follow: TurnFollow, events: readonly SessionEvent[]):
       if (ofThisTurn && event.kind === 'turn_started') next = { ...next, started: true }
       continue
     }
+    const screenRunId = event.kind === 'run_started' ? str(event.payload.screen_run_id) : null
+    if (screenRunId) next = { ...next, run: { screenRunId, revisionId: str(event.payload.revision_id) } }
     const step = guideStep(event)
     if (step) next = { ...next, steps: [...next.steps, step] }
   }
   return next
+}
+
+const RUN_LIFECYCLE_EVENTS: ReadonlySet<string> = new Set([
+  'run_started',
+  'run_completed',
+  'run_failed',
+  'run_partial',
+  'run_cancelled',
+])
+
+/** Whether `kind` starts or ends a run, so the session snapshot (its runs, its revisions' statuses) is read again. */
+export function isRunLifecycleEvent(kind: string): boolean {
+  return RUN_LIFECYCLE_EVENTS.has(kind)
+}
+
+/** Whether any of `events` says something new of run `screenRunId`: a Core event of it, or its start or end. */
+export function eventsTouchRun(events: readonly SessionEvent[], screenRunId: string | null): boolean {
+  if (!screenRunId) return false
+  return events.some(
+    (event) =>
+      (event.kind.startsWith('core_') || isRunLifecycleEvent(event.kind)) && event.payload.screen_run_id === screenRunId,
+  )
 }
 
 /** The latest step worth naming, for the orchestrator: a reasoning summary or an action, not a bare "Thinking". */
@@ -576,8 +553,7 @@ export function parseGuideResponse(raw: Record<string, unknown>): GuideResponse 
     reply: typeof raw.reply === 'string' ? raw.reply : '',
     activated_skills: strArray(raw.activated_skills),
     created_revision_id: str(raw.created_revision_id),
-    preview_run_id: str(raw.preview_run_id),
-    pending_confirmation: parsePreparedFullRun(raw.pending_confirmation),
+    screen_run_id: str(raw.screen_run_id),
     turn: parseTurnRecord(raw.turn),
   }
 }
@@ -594,6 +570,7 @@ export function parsePlanSteps(rawSteps: unknown, reusedStepIds: readonly string
     if (!stepId) continue
     const type = str(stepObj.type) ?? 'code'
     const op = str(stepObj.op)
+    const label = stepLabel({ step_id: stepId, op, instruction: str(stepObj.instruction) })
     const total = Math.max(0, Math.round(num(progressObj.total) ?? 0))
     const succeeded = Math.max(0, Math.round(num(progressObj.succeeded) ?? 0))
     const failed = Math.max(0, Math.round(num(progressObj.failed) ?? 0))
@@ -614,6 +591,7 @@ export function parsePlanSteps(rawSteps: unknown, reusedStepIds: readonly string
       step_id: stepId,
       type,
       op,
+      label,
       status,
       total,
       succeeded,
@@ -627,6 +605,67 @@ export function parsePlanSteps(rawSteps: unknown, reusedStepIds: readonly string
     })
   }
   return steps
+}
+
+function plannedStep(stepId: string, type: string, op: string | null, label: string): PlanStepInfo {
+  return {
+    step_id: stepId,
+    type,
+    op,
+    label,
+    status: 'pending',
+    total: 0,
+    succeeded: 0,
+    failed: 0,
+    running: 0,
+    pending: 0,
+    cancelled: 0,
+    row_count: null,
+    cost_usd: 0,
+    reused: false,
+  }
+}
+
+/**
+ * A revision's plan as the steps it runs, in plan order, each `pending` until the run reports it. The steps reused
+ * from the parent run (the revision's `reused_step_ids`) come first, done: the plan leaves them out.
+ */
+export function planSteps(revision: Pick<RevisionRecord, 'compiled_plan' | 'reused_step_ids'> | null): PlanStepInfo[] {
+  const rawSteps =
+    revision?.compiled_plan && Array.isArray(revision.compiled_plan.steps) ? revision.compiled_plan.steps : []
+  const planned: PlanStepInfo[] = []
+  for (const item of rawSteps) {
+    if (!isRecord(item)) continue
+    const stepId = str(item.id)
+    if (!stepId) continue
+    const op = str(item.op)
+    const label = stepLabel({ step_id: stepId, op, instruction: str(item.instruction) })
+    planned.push(plannedStep(stepId, str(item.type) ?? 'code', op, label))
+  }
+  const inPlan = new Set(planned.map((step) => step.step_id))
+  const reused = [...new Set(revision?.reused_step_ids ?? [])]
+    .filter((stepId) => !inPlan.has(stepId))
+    .map((stepId): PlanStepInfo => ({
+      ...plannedStep(stepId, 'code', null, stepLabel(stepId)),
+      status: 'succeeded',
+      reused: true,
+    }))
+  return [...reused, ...planned]
+}
+
+/**
+ * The plan's steps with the run's progress laid over them by step id (status, counts, rows, cost); a step the run
+ * reports that the plan does not hold is added after them. A reused step stays done unless the run says more.
+ */
+export function mergeStepProgress(plan: readonly PlanStepInfo[], progress: readonly PlanStepInfo[]): PlanStepInfo[] {
+  const reported = new Map(progress.map((step) => [step.step_id, step]))
+  const merged = plan.map((step) => {
+    const report = reported.get(step.step_id)
+    if (!report || (step.reused && report.status === 'pending')) return step
+    return { ...report, label: step.label, reused: step.reused || report.reused }
+  })
+  const inPlan = new Set(plan.map((step) => step.step_id))
+  return [...merged, ...progress.filter((step) => !inPlan.has(step.step_id))]
 }
 
 function inferStepStatus(
@@ -661,25 +700,18 @@ export function parseTickerDiff(raw: unknown): TickerDiff | null {
   }
 }
 
-export function parseRunStatusPayload(raw: Record<string, unknown>, reusedFallback: readonly string[] = []): RunStatusPayload {
+export function parseRunStatusPayload(raw: Record<string, unknown>): RunStatusPayload {
   const revision = parseRevisionRecord(raw.revision)
   const run = parseRunRecord(raw.run)
-  const reused =
-    strArray(raw.reused_step_ids).length > 0
-      ? strArray(raw.reused_step_ids)
-      : revision?.reused_step_ids.length
-        ? revision.reused_step_ids
-        : [...reusedFallback]
   const rows = Array.isArray(raw.rows) ? raw.rows.filter(isRecord) : []
   const citations = Array.isArray(raw.citations) ? raw.citations.filter(isRecord) : []
   return {
     screen_run_id: str(raw.screen_run_id) ?? run?.screen_run_id ?? null,
     run,
     revision,
-    steps: parsePlanSteps(raw.steps, reused),
+    steps: parsePlanSteps(raw.steps, strArray(raw.reused_step_ids)),
     rows,
     citations,
-    reused_step_ids: reused,
   }
 }
 
@@ -990,15 +1022,29 @@ const STEP_PREFIX_LABELS: readonly [prefix: string, label: string][] = [
   ['pass_', 'Reused output'],
 ]
 
-export function stepLabel(step: Pick<PlanStepInfo, 'step_id' | 'op'> | string): string {
+const STEP_INSTRUCTION_MAX_CHARS = 60
+// Step ids end in the first 8 hex digits of the step's content hash; a planner-named step keeps its name before it.
+const STEP_HASH_SUFFIX_RE = /_[0-9a-f]{8}$/
+
+/**
+ * What a step does, as a person reads it: the compiler's step kind by id prefix, else an agent step's instruction,
+ * else its op, else its planner-given name.
+ */
+export function stepLabel(step: { step_id: string; op?: string | null; instruction?: string | null } | string): string {
   const stepId = typeof step === 'string' ? step : step.step_id
-  const op = typeof step === 'string' ? null : step.op
+  const op = typeof step === 'string' ? null : (step.op ?? null)
+  const instruction = typeof step === 'string' ? null : (step.instruction ?? null)
   const lower = stepId.toLowerCase()
   for (const [prefix, label] of STEP_PREFIX_LABELS) {
     if (lower.startsWith(prefix)) return label
   }
+  if (instruction) {
+    return instruction.length > STEP_INSTRUCTION_MAX_CHARS
+      ? `${instruction.slice(0, STEP_INSTRUCTION_MAX_CHARS - 1).trimEnd()}…`
+      : instruction
+  }
   if (op) return columnLabel(op)
-  return stepId
+  return columnLabel(stepId.replace(STEP_HASH_SUFFIX_RE, ''))
 }
 
 // Plan summary for the Guide Pane.
@@ -1227,13 +1273,6 @@ export function fitOutput(output: Output): Output {
     fitted = { ...fitted, columns: fitted.columns.slice(0, -1) }
   }
 
-  if (fitted.cost_estimate && fitted.cost_estimate.reused_step_ids.length > 0 && byteLength(JSON.stringify(fitted)) > OUTPUT_MAX_BYTES) {
-    fitted = {
-      ...fitted,
-      cost_estimate: { ...fitted.cost_estimate, reused_step_ids: [] },
-    }
-  }
-
   if (fitted.error && byteLength(JSON.stringify(fitted)) > OUTPUT_MAX_BYTES) {
     const budget = Math.max(0, fitted.error.length - (byteLength(JSON.stringify(fitted)) - OUTPUT_MAX_BYTES) - 4)
     fitted = { ...fitted, error: budget > 1 ? `${fitted.error.slice(0, budget - 1)}…` : null }
@@ -1249,8 +1288,8 @@ export function summarize(state: Partial<State>, output: Partial<Output>): strin
 
   if (output.guide_status === 'working') {
     parts.push(output.guide_step ? `Guide working: ${output.guide_step}` : 'Guide working')
-  } else if (output.run_kind && output.run_status) {
-    parts.push(`${output.run_kind} ${output.run_status}`)
+  } else if (output.run_status) {
+    parts.push(`run ${output.run_status}`)
   } else if (output.lifecycle_status) {
     parts.push(output.lifecycle_status)
   } else if (state.prompt) {
@@ -1263,8 +1302,9 @@ export function summarize(state: Partial<State>, output: Partial<Output>): strin
     parts.push(`${output.matched_count.toLocaleString('en-US')} match${output.matched_count === 1 ? '' : 'es'}`)
   }
 
-  if (output.cost_estimate?.requires_confirmation && output.run_kind !== 'full') {
-    parts.push(`est. $${output.cost_estimate.full_estimated_cost_usd.toFixed(2)} awaiting confirmation`)
+  if (output.steps && output.steps.length > 0) {
+    const done = output.steps.filter((step) => step.status === 'succeeded').length
+    parts.push(`${done}/${output.steps.length} steps done`)
   }
 
   if (output.reused_step_ids && output.reused_step_ids.length > 0) {

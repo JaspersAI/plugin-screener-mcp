@@ -1,12 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import {
   extractPlanSummary,
-  type CostEstimate,
   type GuideSkillInfo,
   type GuideStep,
-  type PreparedFullRun,
   type RevisionRecord,
-  type RunRecord,
   type TurnRecord,
 } from './screener'
 
@@ -15,19 +12,15 @@ interface Props {
   activeSkill: string | null
   onToggleSkill: (skillId: string | null) => void
   revision: RevisionRecord | null
-  activeRun: RunRecord | null
   turns: TurnRecord[]
   /** What each turn's Guide did, step by step, as far as this view has followed it. */
   stepsByTurn: Record<string, GuideStep[]>
   /** The turn the Guide is working on, if any. */
   workingTurnId: string | null
-  pendingConfirmation: PreparedFullRun | null
   busyAction: string | null
   onSendGuide: (message: string) => void
+  /** Change the plan and run it. */
   onSendEdit: (instruction: string) => void
-  onPrepareFullRun: () => void
-  onConfirmFullRun: (estimate: CostEstimate, revisionId: string) => void
-  onDismissConfirmation: () => void
 }
 
 export function GuidePane({
@@ -35,17 +28,12 @@ export function GuidePane({
   activeSkill,
   onToggleSkill,
   revision,
-  activeRun,
   turns,
   stepsByTurn,
   workingTurnId,
-  pendingConfirmation,
   busyAction,
   onSendGuide,
   onSendEdit,
-  onPrepareFullRun,
-  onConfirmFullRun,
-  onDismissConfirmation,
 }: Props): ReactElement {
   const [mode, setMode] = useState<'guide' | 'edit'>('guide')
   const [draft, setDraft] = useState('')
@@ -59,19 +47,7 @@ export function GuidePane({
   useEffect(() => {
     const el = scrollRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [turns.length, stepCount, pendingConfirmation?.revision_id])
-
-  const confirmation =
-    pendingConfirmation ??
-    (revision?.cost_estimate?.requires_confirmation && activeRun?.run_kind !== 'full'
-      ? {
-          revision_id: revision.revision_id,
-          lifecycle_status: revision.lifecycle_status,
-          cost_estimate: revision.cost_estimate,
-          parent_core_run_id: null,
-          reused_step_ids: revision.reused_step_ids,
-        }
-      : null)
+  }, [turns.length, stepCount])
 
   function submit(): void {
     const cleaned = draft.trim()
@@ -164,38 +140,11 @@ export function GuidePane({
         </div>
       )}
 
-      {confirmation && (
-        <div className="sc-confirm" role="region" aria-label="Full run cost confirmation">
-          <div className="sc-confirm-title">Confirm qualitative run</div>
-          <div className="sc-confirm-meta">
-            Estimated <strong>${confirmation.cost_estimate.full_estimated_cost_usd.toFixed(2)}</strong>
-            {' · '}
-            {confirmation.cost_estimate.estimated_qual_companies} compan
-            {confirmation.cost_estimate.estimated_qual_companies === 1 ? 'y' : 'ies'}
-            {' · '}
-            {confirmation.reused_step_ids.length} reused step
-            {confirmation.reused_step_ids.length === 1 ? '' : 's'}
-          </div>
-          <div className="sc-confirm-actions">
-            <button
-              type="button"
-              className="sc-btn sc-primary"
-              disabled={isBusy}
-              onClick={() => onConfirmFullRun(confirmation.cost_estimate, confirmation.revision_id)}
-            >
-              Confirm &amp; run (${confirmation.cost_estimate.full_estimated_cost_usd.toFixed(2)})
-            </button>
-            <button type="button" className="sc-btn" disabled={isBusy} onClick={onDismissConfirmation}>
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-
       <div className="sc-turns" ref={scrollRef}>
         {turns.length === 0 && (
           <div className="sc-turn-empty">
-            Describe a US equity screen in plain English. The Guide drafts grounded SEC criteria and runs a $0 preview first.
+            Describe a US equity screen in plain English. The Guide plans it and runs it, and each step shows above the
+            results as it runs.
           </div>
         )}
         {turns.map((turn) => (
@@ -235,22 +184,13 @@ export function GuidePane({
             type="button"
             className={effectiveMode === 'edit' ? 'sc-btn sc-toggle sc-on' : 'sc-btn sc-toggle'}
             disabled={!revision}
-            title={revision ? 'Edit the active plan directly and run a $0 preview reusing unchanged steps.' : 'Draft a screen first.'}
+            title={
+              revision ? 'Change the plan and run it, reusing the steps that did not change.' : 'Start a screen first.'
+            }
             onClick={() => setMode('edit')}
           >
-            Edit plan + $0 preview
+            Edit plan
           </button>
-          {revision && !confirmation && activeRun?.run_kind !== 'full' && (
-            <button
-              type="button"
-              className="sc-btn"
-              style={{ marginLeft: 'auto' }}
-              disabled={isBusy}
-              onClick={onPrepareFullRun}
-            >
-              Estimate full
-            </button>
-          )}
         </div>
         <div className="sc-composer-box">
           <textarea
@@ -267,7 +207,7 @@ export function GuidePane({
             onKeyDown={handleKeyDown}
           />
           <button type="button" className="sc-btn sc-primary" disabled={isBusy || !draft.trim()} onClick={submit}>
-            {effectiveMode === 'edit' ? 'Edit' : 'Send'}
+            {effectiveMode === 'edit' ? 'Edit and run' : 'Send'}
           </button>
         </div>
       </div>

@@ -18,7 +18,7 @@ const StateSchema = z.object({
   sessionId: z.string().nullable().default(null),
   /** Active revision id in the session. */
   revisionId: z.string().nullable().default(null),
-  /** Active preview or full screen_run_id in the session. */
+  /** Active screen_run_id in the session. */
   runId: z.string().nullable().default(null),
   /** Optional prior screen_run_id to diff matched tickers against. */
   diffAgainstRunId: z.string().nullable().default(null),
@@ -37,16 +37,7 @@ const StateSchema = z.object({
 })
 
 const StepStatusSchema = z.enum(['pending', 'running', 'succeeded', 'partial', 'failed', 'cancelled'])
-const RunKindSchema = z.enum(['preview', 'full'])
 const RunStatusSchema = z.enum(['submitting', 'queued', 'running', 'succeeded', 'partial', 'failed', 'cancelled'])
-
-const CostEstimateSchema = z.object({
-  preview_cost_usd: z.number(),
-  full_estimated_cost_usd: z.number(),
-  estimated_qual_companies: z.number().int(),
-  reused_step_ids: z.array(z.string()),
-  requires_confirmation: z.boolean(),
-})
 
 const DiffSchema = z.object({
   against_run_id: z.string(),
@@ -70,13 +61,11 @@ const OutputSchema = z.object({
   lifecycle_status: z.string().nullable(),
   title: z.string(),
   run_id: z.string().nullable(),
-  run_kind: RunKindSchema.nullable(),
   run_status: RunStatusSchema.nullable(),
   matched_count: z.number().int().nullable(),
   tickers: z.array(z.string()),
   columns: z.array(z.string()),
   steps: z.array(OutputStepSchema),
-  cost_estimate: CostEstimateSchema.nullable(),
   diff: DiffSchema.nullable(),
   reused_step_ids: z.array(z.string()),
   activated_skills: z.array(z.string()),
@@ -122,34 +111,21 @@ const events = defineSource({
   description: "Read a session's events after a seq: what a running Guide turn does, step by step.",
 })
 
-const preview = defineSource({
-  mcp: 'jaspers',
-  tool: 'screen_preview',
-  ttlMs: 0,
-  description: 'Run the $0 code-only universe and quantitative preview on Research Core for a session revision.',
-})
-
 const inspectStep = defineSource({
   mcp: 'jaspers',
   tool: 'screen_inspect_step',
   ttlMs: 0,
   internal: true,
-  description: 'Inspect intermediate step rows and metrics for a preview or full screen run.',
+  description: 'Inspect intermediate step rows and metrics for a screen run.',
 })
 
 const edit = defineSource({
   mcp: 'jaspers',
   tool: 'screen_edit',
   ttlMs: 0,
-  description: 'Edit filters, columns, or qualitative questions into a new revision reusing unchanged parent steps.',
-})
-
-const prepare = defineSource({
-  mcp: 'jaspers',
-  tool: 'screen_prepare',
-  ttlMs: 0,
-  internal: true,
-  description: 'Compile and validate the full/qualitative plan and return the exact USD cost estimate for user confirmation.',
+  description:
+    'Edit filters, columns, or qualitative questions into a new revision reusing unchanged parent steps. ' +
+    'It is planned, not run: screen_run runs it.',
 })
 
 const run = defineSource({
@@ -157,7 +133,7 @@ const run = defineSource({
   tool: 'screen_run',
   ttlMs: 0,
   description:
-    'Dispatch a full/qualitative screen run on Research Core after explicit user cost confirmation (requires confirm_cost_usd).',
+    "Run a revision's plan on Research Core at once, within the account's budget; the panel shows each step as it runs.",
 })
 
 const runStatus = defineSource({
@@ -180,7 +156,7 @@ const cancel = defineSource({
   tool: 'screen_cancel',
   ttlMs: 0,
   internal: true,
-  description: 'Cancel an in-progress preview or full screen run on Research Core.',
+  description: 'Cancel a screen run in progress on Research Core.',
 })
 
 const retry = defineSource({
@@ -209,10 +185,8 @@ export default definePlugin({
         'screen_session',
         'screen_guide',
         'screen_events',
-        'screen_preview',
         'screen_inspect_step',
         'screen_edit',
-        'screen_prepare',
         'screen_run',
         'screen_run_status',
         'screen_results',
@@ -227,10 +201,8 @@ export default definePlugin({
     session,
     guide,
     events,
-    preview,
     'inspect-step': inspectStep,
     edit,
-    prepare,
     run,
     'run-status': runStatus,
     results,
@@ -244,7 +216,7 @@ export default definePlugin({
       state: StateSchema,
       output: OutputSchema,
       instructions: INSTRUCTIONS,
-      renders: [guide, preview, run],
+      renders: [guide, run],
       summarize: (state, output) => summarize(state, output),
     }),
   },

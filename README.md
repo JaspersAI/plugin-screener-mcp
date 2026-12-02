@@ -4,9 +4,9 @@ Interactive equity screener for [Jaspers Terminal](https://github.com/JaspersAI/
 
 One view, `screener-mcp/screener`, over connection `screener-mcp/jaspers`:
 
-- **Conversational Guide Agent and $0 previews.** Describe a US public-market screen in plain English (optionally activating a Tier 1 Guide Skill). The Guide grounds SEC entities and XBRL tags against Research Core, compiles a deterministic Stage 1 plan, and runs a `$0` quantitative preview covering SEC filings (2024-2026), XBRL fundamentals, filing events, `EntityPublicFloat` size filters, and deterministically reconciled insider, institutional (13F), and Schedule 13D/13G ownership percentages.
-- **Step inspection and parent-run edits.** Inspect any intermediate Research Core step directly in the table, switch across revisions and runs, diff matched tickers against a prior run, and refine filters or columns via `screen_edit` with automatic parent-step reuse.
-- **Confirmed qualitative filing and call reading.** Prepare a full qualitative run to inspect the exact USD cost estimate, candidate count, and reused steps. Paid compute runs only after explicit confirmation, polling live step progress with Stop and Retry controls.
+- **Conversational Guide Agent: plan and run.** Describe a US public-market screen in plain English (optionally activating a Tier 1 Guide Skill). The Guide grounds SEC entities and XBRL tags against Research Core, writes the screen's plan, and runs it at once, within the account's budget: SEC filings (2024-2026), XBRL fundamentals, filing events, `EntityPublicFloat` size filters, deterministically reconciled insider, institutional (13F), and Schedule 13D/13G ownership percentages, and qualitative reading of filings and calls.
+- **Every step, as it runs.** The plan's steps show above the table before they run, in order, and each one's status, rows, and spend change as Research Core reports them, with Stop and Retry controls. Steps reused from the earlier run are marked.
+- **Step inspection and parent-run edits.** Inspect any step's rows directly in the table, switch across revisions and runs, diff matched tickers against a prior run, and change filters or columns via `screen_edit` (then `screen_run`) with automatic parent-step reuse.
 - **Verified `loc:v1:` citations.** Click any ticker or citation count to open the Citation Pane, resolve `loc:v1:` locators to highlighted source passages in context, open the underlying SEC filing in your browser, and publish verified `[^loc:v1:...]` markers to the Terminal assistant.
 
 ## Install

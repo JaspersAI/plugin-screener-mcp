@@ -14,17 +14,19 @@ import { GuidePane } from './GuidePane'
 import { Table } from './Table'
 import {
   citationPublishText,
+  eventsTouchRun,
   extractRowLocators,
   fitOutput,
   followTurn,
   inferColumns,
   isActiveRunStatus,
+  isRunLifecycleEvent,
   isTerminalRunStatus,
   latestGuideLine,
+  mergeStepProgress,
   newTurnFollow,
   parseCitationPassage,
   parseGuideResponse,
-  parsePreparedFullRun,
   parseResultsPayload,
   parseRevisionRecord,
   parseRunRecord,
@@ -34,13 +36,12 @@ import {
   parseSessionSnapshot,
   parseSkillsCatalog,
   parseStepDetailPayload,
+  planSteps,
   stepLabel,
   type CitationPassage,
-  type CostEstimate,
   type GuideSkillInfo,
   type GuideStep,
   type PlanStepInfo,
-  type PreparedFullRun,
   type PublishedCitationItem,
   type ResultsPayload,
   type RevisionRecord,
@@ -58,12 +59,11 @@ import './styles.css'
 
 const CONNECTION_ID = 'screener-mcp/jaspers'
 const PAGE_SIZE = 100
-const POLL_INTERVAL_MS = 2500
-// A Guide turn reports a step every few seconds; read its events often enough that each shows as it happens.
-const GUIDE_POLL_MS = 1200
-// Session events that change what the session snapshot holds (a revision, a run), so the funnel and plan
-// are read again while the turn still works.
-const SNAPSHOT_EVENTS: ReadonlySet<string> = new Set(['run_started', 'core_run_completed', 'core_run_failed'])
+// A Guide turn and a run report a step every few seconds; read the session's events often enough that each shows
+// as it happens.
+const EVENTS_POLL_MS = 1200
+// A run's status is read again when its events say it changed; this is for when its events stop coming.
+const RUN_FALLBACK_MS = 5000
 const GUIDE_STEP_MAX_CHARS = 280
 const EVENTS_PAGE = 200
 const MAX_AUTO_CITATIONS = 12
@@ -154,14 +154,21 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const [revisions, setRevisions] = useState<RevisionRecord[]>([])
   const [runs, setRuns] = useState<RunRecord[]>([])
   const [turns, setTurns] = useState<TurnRecord[]>([])
-  const [steps, setSteps] = useState<PlanStepInfo[]>([])
-  const [reusedStepIds, setReusedStepIds] = useState<string[]>([])
+  // What the latest status read reported of each step, for the run it was read for.
+  const [progress, setProgress] = useState<{ runId: string; steps: PlanStepInfo[] } | null>(null)
   const [activatedSkills, setActivatedSkills] = useState<string[]>([])
   const [lastReply, setLastReply] = useState<string>('')
   const [stepsByTurn, setStepsByTurn] = useState<Record<string, GuideStep[]>>({})
   const [workingTurnId, setWorkingTurnId] = useState<string | null>(null)
   const followRef = useRef<TurnFollow | null>(null)
-  const [pendingConfirmation, setPendingConfirmation] = useState<PreparedFullRun | null>(null)
+  // The last session event seq read, for the session it was read in.
+  const eventCursorRef = useRef<{ sessionId: string | null; seq: number }>({ sessionId: null, seq: 0 })
+  // One run status read at a time: a read asked for while one is out is made once that one is back.
+  const statusReadRef = useRef<{ inFlight: boolean; again: boolean; lastAt: number }>({
+    inFlight: false,
+    again: false,
+    lastAt: 0,
+  })
 
   const [resultsPayload, setResultsPayload] = useState<ResultsPayload | null>(null)
   const [resultsLoading, setResultsLoading] = useState<boolean>(false)
@@ -175,10 +182,10 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const citationCacheRef = useRef<Map<string, CitationPassage>>(new Map())
   const [resolvedCitations, setResolvedCitations] = useState<Map<string, ResolvedLocatorState>>(new Map())
   const promptInFlightRef = useRef<boolean>(false)
-  const pollNonceRef = useRef<number>(0)
-  const [pollTrigger, setPollTrigger] = useState<number>(0)
+  const sessionIdRef = useRef<string | null>(sessionId)
   const revisionIdRef = useRef<string | null>(revisionId)
   const runIdRef = useRef<string | null>(runId)
+  sessionIdRef.current = sessionId
   revisionIdRef.current = revisionId
   runIdRef.current = runId
 
@@ -219,21 +226,16 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         setRevisions(snap.revisions)
         setRuns(snap.runs)
         setTurns(snap.turns)
+        // Events before the first snapshot of a session are what it already shows.
+        if (eventCursorRef.current.sessionId !== targetSessionId) {
+          eventCursorRef.current = { sessionId: targetSessionId, seq: snap.last_event_seq }
+        }
 
         const latestTurn = snap.turns.at(-1)
-        const activeRevId = revisionIdRef.current ?? snap.session?.latest_revision_id ?? snap.revisions[0]?.revision_id ?? null
-        const activeRevSnap = activeRevId ? snap.revisions.find((r) => r.revision_id === activeRevId) : snap.revisions[0]
         // A running turn's message is still the user's own; its reply comes when it ends.
         if (latestTurn && latestTurn.status !== 'running') {
           if (latestTurn.message) setLastReply(latestTurn.message)
           if (latestTurn.activated_skills.length > 0) setActivatedSkills(latestTurn.activated_skills)
-          if (
-            latestTurn.pending_confirmation &&
-            activeRevSnap?.lifecycle_status === 'confirming_cost' &&
-            latestTurn.pending_confirmation.revision_id === activeRevSnap.revision_id
-          ) {
-            setPendingConfirmation(latestTurn.pending_confirmation)
-          }
         }
 
         if (syncSelection) {
@@ -259,8 +261,8 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     [bridge, writeState],
   )
 
-  const startFollowing = useCallback((turnId: string): void => {
-    followRef.current = newTurnFollow(turnId)
+  const startFollowing = useCallback((turnId: string, cursor = 0): void => {
+    followRef.current = newTurnFollow(turnId, cursor)
     setStepsByTurn((prev) => ({ ...prev, [turnId]: prev[turnId] ?? [] }))
     setWorkingTurnId(turnId)
   }, [])
@@ -291,15 +293,73 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     return resultsPayload?.run ?? runs[0] ?? null
   }, [runs, runId, resultsPayload?.run])
 
-  const latestPreviewRunId = useMemo(() => {
-    const revTarget = activeRevision?.revision_id
-    const match = runs.find(
-      (r) => r.run_kind === 'preview' && r.status === 'succeeded' && (!revTarget || r.revision_id === revTarget),
-    )
-    return match?.screen_run_id ?? runs.find((r) => r.run_kind === 'preview' && r.status === 'succeeded')?.screen_run_id ?? null
-  }, [runs, activeRevision?.revision_id])
+  const runIsActive = isActiveRunStatus(activeRun?.status)
 
-  // What a finished Guide turn produced: its revision and preview become the panel's, its reply the last reply.
+  // The plan's steps, each as the run has reported it so far.
+  const funnelSteps = useMemo(
+    () => mergeStepProgress(planSteps(activeRevision), progress && progress.runId === runId ? progress.steps : []),
+    [activeRevision, progress, runId],
+  )
+
+  // Read the panel's run's status (`screen_run_status`): its steps' progress, the run, and its revision. Reads asked
+  // for while one is out become one read after it, so a burst of events costs one or two reads.
+  const refreshRunStatus = useCallback(async (): Promise<void> => {
+    const gate = statusReadRef.current
+    if (gate.inFlight) {
+      gate.again = true
+      return
+    }
+    gate.inFlight = true
+    try {
+      do {
+        gate.again = false
+        const targetSessionId = sessionIdRef.current
+        const targetRunId = runIdRef.current
+        if (!targetSessionId || !targetRunId) break
+        gate.lastAt = Date.now()
+        try {
+          const raw = await callSource(
+            bridge,
+            'screener-mcp/run-status',
+            { session_id: targetSessionId, screen_run_id: targetRunId },
+            { fresh: true },
+          )
+          if (runIdRef.current !== targetRunId) continue
+          const payload = parseRunStatusPayload(raw)
+          setProgress({ runId: targetRunId, steps: payload.steps })
+          if (payload.revision) {
+            const revision = payload.revision
+            setRevisions((prev) => upsertById(prev, revision, (r) => r.revision_id))
+          }
+          if (payload.run) {
+            const run = payload.run
+            setRuns((prev) => upsertById(prev, run, (r) => r.screen_run_id))
+            if (run.error) setError(run.error)
+          }
+          if (isTerminalRunStatus(payload.run?.status)) setResultsNonce((n) => n + 1)
+        } catch (err) {
+          if (runIdRef.current === targetRunId) setError(errorMessage(err))
+        }
+      } while (gate.again)
+    } finally {
+      gate.inFlight = false
+    }
+  }, [bridge])
+
+  // Show a run as the panel's: its revision's plan, its steps as they run, then its results.
+  const showRun = useCallback(
+    (screenRunId: string, targetRevisionId: string | null, patch: Partial<State> = {}): Promise<void> =>
+      writeState({
+        runId: screenRunId,
+        ...(targetRevisionId ? { revisionId: targetRevisionId } : {}),
+        inspectStepId: null,
+        page: 0,
+        ...patch,
+      }),
+    [writeState],
+  )
+
+  // What a finished Guide turn produced: its revision and run become the panel's, its reply the last reply.
   const applyFinishedTurn = useCallback(
     async (targetSessionId: string, turnId: string): Promise<void> => {
       const snap = await refreshSession(targetSessionId, false)
@@ -311,19 +371,15 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       }
       if (turn.message) setLastReply(turn.message)
       if (turn.activated_skills.length > 0) setActivatedSkills(turn.activated_skills)
-      if (turn.pending_confirmation) setPendingConfirmation(turn.pending_confirmation)
-      const patch: Partial<State> = {}
-      if (turn.created_revision_id) patch.revisionId = turn.created_revision_id
-      if (turn.preview_run_id) {
-        patch.runId = turn.preview_run_id
-        patch.inspectStepId = null
-        patch.page = 0
+      if (turn.screen_run_id && turn.screen_run_id !== runIdRef.current) {
+        await showRun(turn.screen_run_id, turn.created_revision_id)
+      } else if (turn.created_revision_id && turn.created_revision_id !== revisionIdRef.current) {
+        await writeState({ revisionId: turn.created_revision_id })
       }
-      if (Object.keys(patch).length > 0) await writeState(patch)
-      setPollTrigger((n) => n + 1)
+      void refreshRunStatus()
       setResultsNonce((n) => n + 1)
     },
-    [refreshSession, writeState],
+    [refreshRunStatus, refreshSession, showRun, writeState],
   )
 
   // Start a Guide turn (`screen_guide`). It answers at once; the turn is followed by its events below.
@@ -334,6 +390,8 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       setError(null)
       setBusyAction('Starting the Guide…')
       try {
+        // The turn's events all come after what this panel had read before it asked.
+        const before = sessionId && eventCursorRef.current.sessionId === sessionId ? eventCursorRef.current.seq : 0
         const args: Record<string, unknown> = { message: cleaned }
         if (sessionId) args.session_id = sessionId
         if (guideSkill) args.guide_skill = guideSkill
@@ -343,7 +401,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         if (!res.turn || !nextSessionId) throw new Error('The Guide did not start a turn.')
         const turn = res.turn
         setTurns((prev) => upsertById(prev, turn, (t) => t.turn_id, false))
-        if (turn.status === 'running') startFollowing(turn.turn_id)
+        if (turn.status === 'running') startFollowing(turn.turn_id, before)
         if (nextSessionId !== sessionId) await writeState({ sessionId: nextSessionId })
         if (turn.status !== 'running') await applyFinishedTurn(nextSessionId, turn.turn_id)
       } catch (err) {
@@ -355,52 +413,74 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     [applyFinishedTurn, bridge, guideSkill, sessionId, startFollowing, writeState],
   )
 
-  // Follow the working Guide turn by its session events: each step shows as it is reported, the plan and
-  // funnel are read again when a run starts or ends, and the turn's result is applied when it ends.
+  // Follow the session's events while the Guide works or a run is active. A Guide turn's steps show as it reports
+  // them, and the run it starts becomes the panel's at once; each event of the panel's run reads its status again,
+  // so every step's status changes on screen as Research Core reports it; a run starting or ending reads the
+  // snapshot again; and the turn's result is applied when it ends.
+  const followingEvents = workingTurnId !== null || runIsActive
   useEffect(() => {
-    if (!connReady || !sessionId || !workingTurnId) return
+    if (!connReady || !sessionId || !followingEvents) return
     const targetSessionId = sessionId
     const turnId = workingTurnId
     let live = true
     let timer: ReturnType<typeof setTimeout> | null = null
     const pollOnce = async (): Promise<void> => {
-      const follow = followRef.current?.turnId === turnId ? followRef.current : newTurnFollow(turnId)
+      const follow = turnId ? (followRef.current?.turnId === turnId ? followRef.current : newTurnFollow(turnId)) : null
+      const cursor = eventCursorRef.current.sessionId === targetSessionId ? eventCursorRef.current.seq : 0
       try {
         const raw = await callSource(
           bridge,
           'screener-mcp/events',
-          { session_id: targetSessionId, after_seq: follow.cursor, limit: EVENTS_PAGE },
+          { session_id: targetSessionId, after_seq: follow ? follow.cursor : cursor, limit: EVENTS_PAGE },
           { fresh: true },
         )
         if (!live) return
         const events = parseSessionEvents(raw)
-        const next = followTurn(follow, events)
-        followRef.current = next
-        setStepsByTurn((prev) => ({ ...prev, [turnId]: next.steps }))
-        if (next.ended) {
-          await applyFinishedTurn(targetSessionId, turnId)
-          if (!live) return
-          followRef.current = null
-          setWorkingTurnId(null)
-          return
+        const fresh = events.filter((e) => e.seq > cursor)
+        if (fresh.length > 0) eventCursorRef.current = { sessionId: targetSessionId, seq: fresh[fresh.length - 1]!.seq }
+        if (eventsTouchRun(fresh, runIdRef.current)) void refreshRunStatus()
+        if (fresh.some((e) => isRunLifecycleEvent(e.kind))) void refreshSession(targetSessionId, false)
+        if (follow) {
+          const next = followTurn(follow, events)
+          followRef.current = next
+          setStepsByTurn((prev) => ({ ...prev, [follow.turnId]: next.steps }))
+          if (next.run && next.run.screenRunId !== follow.run?.screenRunId) {
+            void showRun(next.run.screenRunId, next.run.revisionId)
+          }
+          if (next.ended) {
+            await applyFinishedTurn(targetSessionId, follow.turnId)
+            if (!live) return
+            followRef.current = null
+            setWorkingTurnId(null)
+            return
+          }
         }
-        if (events.some((e) => SNAPSHOT_EVENTS.has(e.kind))) void refreshSession(targetSessionId, false)
         // A full page means more is waiting (a long session's earlier events): read on at once.
         if (events.length >= EVENTS_PAGE) {
           timer = setTimeout(() => void pollOnce(), 0)
           return
         }
       } catch {
-        // A failed read is tried again on the next tick; the turn goes on server-side either way.
+        // A failed read is tried again on the next tick; the turn and the run go on server-side either way.
       }
-      if (live) timer = setTimeout(() => void pollOnce(), GUIDE_POLL_MS)
+      if (live) timer = setTimeout(() => void pollOnce(), EVENTS_POLL_MS)
     }
     void pollOnce()
     return () => {
       live = false
       if (timer) clearTimeout(timer)
     }
-  }, [applyFinishedTurn, bridge, connReady, refreshSession, sessionId, workingTurnId])
+  }, [
+    applyFinishedTurn,
+    bridge,
+    connReady,
+    followingEvents,
+    refreshRunStatus,
+    refreshSession,
+    sessionId,
+    showRun,
+    workingTurnId,
+  ])
 
   // Watch state.prompt: when Terminal's assistant (or initial placement) sets it, clear immediately and submit.
   useEffect(() => {
@@ -414,14 +494,52 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     })
   }, [connReady, prompt, setPrompt, handleSendGuide, workingTurnId])
 
-  // Edit plan directly (`screen_edit`) and immediately run a $0 preview (`screen_preview`).
+  // Run a revision's plan (`screen_run`): it starts at once, and the panel follows it like any run.
+  const startRun = useCallback(
+    async (targetSessionId: string, targetRevisionId: string, patch: Partial<State> = {}): Promise<void> => {
+      const raw = await callSource(
+        bridge,
+        'screener-mcp/run',
+        { session_id: targetSessionId, revision_id: targetRevisionId },
+        { fresh: true },
+      )
+      const started = parseRunStatusPayload(raw)
+      if (started.revision) {
+        const revision = started.revision
+        setRevisions((prev) => upsertById(prev, revision, (r) => r.revision_id))
+      }
+      if (started.run) {
+        const run = started.run
+        setRuns((prev) => upsertById(prev, run, (r) => r.screen_run_id))
+      }
+      if (!started.screen_run_id) throw new Error('The run did not start.')
+      await showRun(started.screen_run_id, targetRevisionId, patch)
+    },
+    [bridge, showRun],
+  )
+
+  const handleRun = useCallback(async (): Promise<void> => {
+    if (!sessionId || !activeRevision) return
+    setError(null)
+    setBusyAction('Starting the run…')
+    try {
+      await startRun(sessionId, activeRevision.revision_id)
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusyAction(null)
+    }
+  }, [activeRevision, sessionId, startRun])
+
+  // Edit the plan directly (`screen_edit`), then run the new revision (`screen_run`), reusing the steps that did
+  // not change.
   const handleSendEdit = useCallback(
     async (instruction: string): Promise<void> => {
       if (!sessionId || !activeRevision) return
       const cleaned = instruction.trim()
       if (!cleaned) return
       setError(null)
-      setBusyAction('Editing plan and running $0 preview…')
+      setBusyAction('Changing the plan…')
       try {
         const editRaw = await callSource(
           bridge,
@@ -437,145 +555,15 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         const nextRev = parseRevisionRecord(editRaw)
         if (!nextRev) throw new Error('Edit did not return a revision_id.')
         setRevisions((prev) => upsertById(prev, nextRev, (r) => r.revision_id))
-        setReusedStepIds(nextRev.reused_step_ids)
-        setPendingConfirmation(null)
-
-        const previewRaw = await callSource(
-          bridge,
-          'screener-mcp/preview',
-          {
-            session_id: sessionId,
-            revision_id: nextRev.revision_id,
-            wait: true,
-          },
-          { fresh: true },
-        )
-        const previewStatus = parseRunStatusPayload(previewRaw, nextRev.reused_step_ids)
-        if (previewStatus.revision) {
-          setRevisions((prev) => upsertById(prev, previewStatus.revision!, (r) => r.revision_id))
-        }
-        if (previewStatus.run) {
-          setRuns((prev) => upsertById(prev, previewStatus.run!, (r) => r.screen_run_id))
-        }
-        if (previewStatus.steps.length > 0) setSteps(previewStatus.steps)
-        const nextRunId = previewStatus.screen_run_id ?? previewStatus.run?.screen_run_id ?? null
-
-        await writeState({
-          revisionId: nextRev.revision_id,
-          runId: nextRunId,
-          inspectStepId: null,
-          diffAgainstRunId: runId ?? null,
-          page: 0,
-        })
-        await refreshSession(sessionId, false)
-        setPollTrigger((n) => n + 1)
-        setResultsNonce((n) => n + 1)
+        setBusyAction('Starting the run…')
+        await startRun(sessionId, nextRev.revision_id, { diffAgainstRunId: runId ?? null })
       } catch (err) {
         setError(errorMessage(err))
       } finally {
         setBusyAction(null)
       }
     },
-    [activeRevision, bridge, refreshSession, runId, sessionId, writeState],
-  )
-
-  const handleRunPreview = useCallback(async (): Promise<void> => {
-    if (!sessionId || !activeRevision) return
-    setError(null)
-    setBusyAction('Running $0 preview…')
-    try {
-      const raw = await callSource(
-        bridge,
-        'screener-mcp/preview',
-        { session_id: sessionId, revision_id: activeRevision.revision_id, wait: true },
-        { fresh: true },
-      )
-      const parsed = parseRunStatusPayload(raw, activeRevision.reused_step_ids)
-      if (parsed.revision) setRevisions((prev) => upsertById(prev, parsed.revision!, (r) => r.revision_id))
-      if (parsed.run) setRuns((prev) => upsertById(prev, parsed.run!, (r) => r.screen_run_id))
-      if (parsed.steps.length > 0) setSteps(parsed.steps)
-      const nextRunId = parsed.screen_run_id ?? parsed.run?.screen_run_id ?? null
-      await writeState({ runId: nextRunId, inspectStepId: null, page: 0 })
-      await refreshSession(sessionId, false)
-      setPollTrigger((n) => n + 1)
-      setResultsNonce((n) => n + 1)
-    } catch (err) {
-      setError(errorMessage(err))
-    } finally {
-      setBusyAction(null)
-    }
-  }, [activeRevision, bridge, refreshSession, sessionId, writeState])
-
-  const handlePrepareFullRun = useCallback(async (): Promise<void> => {
-    if (!sessionId || !activeRevision) return
-    setError(null)
-    setBusyAction('Compiling full plan and estimating cost…')
-    try {
-      const parentId = latestPreviewRunId ?? runId ?? undefined
-      const raw = await callSource(
-        bridge,
-        'screener-mcp/prepare',
-        {
-          session_id: sessionId,
-          revision_id: activeRevision.revision_id,
-          ...(parentId ? { parent_run_id: parentId } : {}),
-        },
-        { fresh: true },
-      )
-      const prepared = parsePreparedFullRun(raw)
-      if (!prepared) throw new Error('Could not parse cost estimate for full run.')
-      setPendingConfirmation(prepared)
-      setReusedStepIds(prepared.reused_step_ids)
-      if (guideFolded) setGuideFolded(false)
-      await refreshSession(sessionId, false)
-    } catch (err) {
-      setError(errorMessage(err))
-    } finally {
-      setBusyAction(null)
-    }
-  }, [activeRevision, bridge, guideFolded, latestPreviewRunId, refreshSession, runId, sessionId, setGuideFolded])
-
-  // Explicit user confirmation button handler: NEVER called automatically.
-  const handleConfirmFullRun = useCallback(
-    async (estimate: CostEstimate, targetRevisionId: string): Promise<void> => {
-      if (!sessionId) return
-      setError(null)
-      setBusyAction('Dispatching full qualitative run…')
-      try {
-        const parentId = latestPreviewRunId ?? runId ?? undefined
-        const raw = await callSource(
-          bridge,
-          'screener-mcp/run',
-          {
-            session_id: sessionId,
-            revision_id: targetRevisionId,
-            confirm_cost_usd: estimate.full_estimated_cost_usd,
-            ...(parentId ? { parent_run_id: parentId } : {}),
-            wait: false,
-          },
-          { fresh: true },
-        )
-        const parsed = parseRunStatusPayload(raw, estimate.reused_step_ids)
-        const nextRunId = parsed.screen_run_id ?? parsed.run?.screen_run_id ?? null
-        if (parsed.revision) setRevisions((prev) => upsertById(prev, parsed.revision!, (r) => r.revision_id))
-        if (parsed.run) setRuns((prev) => upsertById(prev, parsed.run!, (r) => r.screen_run_id))
-        if (parsed.reused_step_ids.length > 0) setReusedStepIds(parsed.reused_step_ids)
-        setPendingConfirmation(null)
-        await writeState({
-          revisionId: targetRevisionId,
-          runId: nextRunId,
-          inspectStepId: null,
-          page: 0,
-        })
-        await refreshSession(sessionId, false)
-        setPollTrigger((n) => n + 1)
-      } catch (err) {
-        setError(errorMessage(err))
-      } finally {
-        setBusyAction(null)
-      }
-    },
-    [bridge, latestPreviewRunId, refreshSession, runId, sessionId, writeState],
+    [activeRevision, bridge, runId, sessionId, startRun],
   )
 
   const handleCancelRun = useCallback(async (): Promise<void> => {
@@ -592,13 +580,13 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       const cancelledRun = parseRunRecord(raw.run)
       if (cancelledRun) setRuns((prev) => upsertById(prev, cancelledRun, (r) => r.screen_run_id))
       await refreshSession(sessionId, false)
-      setPollTrigger((n) => n + 1)
+      void refreshRunStatus()
     } catch (err) {
       setError(errorMessage(err))
     } finally {
       setBusyAction(null)
     }
-  }, [bridge, refreshSession, runId, sessionId])
+  }, [bridge, refreshRunStatus, refreshSession, runId, sessionId])
 
   const handleRetryRun = useCallback(async (): Promise<void> => {
     if (!sessionId || !runId) return
@@ -614,71 +602,28 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       const retriedRun = parseRunRecord(raw.run)
       if (retriedRun) setRuns((prev) => upsertById(prev, retriedRun, (r) => r.screen_run_id))
       await refreshSession(sessionId, false)
-      setPollTrigger((n) => n + 1)
+      void refreshRunStatus()
     } catch (err) {
       setError(errorMessage(err))
     } finally {
       setBusyAction(null)
     }
-  }, [bridge, refreshSession, runId, sessionId])
+  }, [bridge, refreshRunStatus, refreshSession, runId, sessionId])
 
-  // Poll `screen_run_status` every 2.5s while active; stop once terminal and trigger `screen_results`.
+  // Read the run's status when the panel's run changes, and again every few seconds while it is active and its
+  // events have gone quiet; its events read it as they come (above).
   useEffect(() => {
-    if (!connReady || !sessionId || !runId) {
-      setSteps([])
-      return
-    }
-    let live = true
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const myEpoch = ++pollNonceRef.current
+    if (!connReady || !sessionId || !runId) return
+    void refreshRunStatus()
+  }, [connReady, sessionId, runId, refreshRunStatus])
 
-    const pollOnce = async (): Promise<void> => {
-      try {
-        const raw = await callSource(
-          bridge,
-          'screener-mcp/run-status',
-          { session_id: sessionId, screen_run_id: runId },
-          { fresh: true },
-        )
-        if (!live || myEpoch !== pollNonceRef.current) return
-        const payload = parseRunStatusPayload(raw, reusedStepIds)
-        setSteps(payload.steps)
-        if (payload.reused_step_ids.length > 0) setReusedStepIds(payload.reused_step_ids)
-        if (payload.revision) {
-          setRevisions((prev) => upsertById(prev, payload.revision!, (r) => r.revision_id))
-        }
-        if (payload.run) {
-          setRuns((prev) => upsertById(prev, payload.run!, (r) => r.screen_run_id))
-          if (payload.run.error) setError(payload.run.error)
-        }
-
-        const status = payload.run?.status ?? null
-        if (isActiveRunStatus(status)) {
-          timer = setTimeout(() => {
-            if (live) void pollOnce()
-          }, POLL_INTERVAL_MS)
-        } else if (isTerminalRunStatus(status)) {
-          setResultsNonce((n) => n + 1)
-        }
-      } catch (err) {
-        if (!live || myEpoch !== pollNonceRef.current) return
-        const msg = errorMessage(err)
-        // If run_status is not available yet, fall back to loading results directly.
-        if (/unknown tool|not found/i.test(msg)) {
-          setResultsNonce((n) => n + 1)
-          return
-        }
-        setError(msg)
-      }
-    }
-
-    void pollOnce()
-    return () => {
-      live = false
-      if (timer !== null) clearTimeout(timer)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bridge, connReady, sessionId, runId, pollTrigger])
+  useEffect(() => {
+    if (!connReady || !runIsActive) return
+    const timer = setInterval(() => {
+      if (Date.now() - statusReadRef.current.lastAt >= RUN_FALLBACK_MS) void refreshRunStatus()
+    }, RUN_FALLBACK_MS)
+    return () => clearInterval(timer)
+  }, [connReady, runIsActive, refreshRunStatus])
 
   // Fetch final cited results (`screen_results`) with server-backed sort, paging, and diff.
   useEffect(() => {
@@ -846,7 +791,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         : null) ??
       session?.title ??
       ''
-    const costEstimate = pendingConfirmation?.cost_estimate ?? activeRevision?.cost_estimate ?? null
     return fitOutput({
       session_id: sessionId,
       revision_id: activeRevision?.revision_id ?? revisionId,
@@ -854,23 +798,21 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       lifecycle_status: activeRevision?.lifecycle_status ?? null,
       title,
       run_id: activeRun?.screen_run_id ?? runId,
-      run_kind: activeRun?.run_kind ?? null,
       run_status: activeRun?.status ?? null,
       matched_count: inspectStepId
         ? (stepDetail?.row_count ?? displayedRows.length)
         : (resultsPayload?.total_rows ?? activeRun?.matched_count ?? null),
       tickers,
       columns: displayedColumns,
-      steps: steps.map((s) => ({
+      steps: funnelSteps.map((s) => ({
         id: s.step_id,
-        label: stepLabel(s),
+        label: s.label,
         status: s.status,
         row_count: s.row_count,
         reused: s.reused,
       })),
-      cost_estimate: costEstimate,
       diff: inspectStepId ? null : (resultsPayload?.diff ?? null),
-      reused_step_ids: reusedStepIds.length > 0 ? reusedStepIds : (activeRevision?.reused_step_ids ?? []),
+      reused_step_ids: funnelSteps.filter((s) => s.reused).map((s) => s.step_id),
       activated_skills: activatedSkills,
       inspect_step_id: inspectStepId,
       open_ticker: openTicker,
@@ -883,7 +825,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     displayedRows,
     activeRevision,
     session?.title,
-    pendingConfirmation?.cost_estimate,
     sessionId,
     revisionId,
     activeRun,
@@ -893,8 +834,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     resultsPayload?.total_rows,
     resultsPayload?.diff,
     displayedColumns,
-    steps,
-    reusedStepIds,
+    funnelSteps,
     activatedSkills,
     openTicker,
     lastReply,
@@ -927,13 +867,18 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
 
   function handleSelectRevision(nextRevisionId: string): void {
     const latestRunForRev = runs.find((r) => r.revision_id === nextRevisionId)?.screen_run_id ?? null
-    setPendingConfirmation(null)
     void writeState({
       revisionId: nextRevisionId,
       runId: latestRunForRev,
       inspectStepId: null,
       page: 0,
     })
+  }
+
+  function runLabel(run: RunRecord): string {
+    const version = revisions.find((r) => r.revision_id === run.revision_id)?.version
+    const count = run.matched_count !== null ? ` (${run.matched_count})` : ''
+    return `${version ? `v${version} run` : 'Run'} · ${run.status}${count}`
   }
 
   function handleSelectRun(nextRunId: string): void {
@@ -981,7 +926,10 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const totalRows = inspectStepId ? (stepDetail?.row_count ?? displayedRows.length) : (resultsPayload?.total_rows ?? 0)
   const totalPages = Math.max(1, Math.ceil(totalRows / PAGE_SIZE))
   const hasNext = !inspectStepId && (page + 1) * PAGE_SIZE < totalRows
-  const runIsActive = isActiveRunStatus(activeRun?.status)
+  const revisionHasRun = activeRevision !== null && runs.some((r) => r.revision_id === activeRevision.revision_id)
+  const inspectedLabel = inspectStepId
+    ? (funnelSteps.find((s) => s.step_id === inspectStepId)?.label ?? stepLabel(inspectStepId))
+    : ''
   const runCanRetry = activeRun?.status === 'partial' || activeRun?.status === 'failed'
   const comparableRuns = runs.filter((r) => r.screen_run_id !== runId && isTerminalRunStatus(r.status))
   const screenTitle = publishedOutput.title || 'Jaspers Screener'
@@ -1026,8 +974,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
           >
             {runs.map((r) => (
               <option key={r.screen_run_id} value={r.screen_run_id}>
-                {r.run_kind} · {r.status}
-                {r.matched_count !== null ? ` (${r.matched_count})` : ''}
+                {runLabel(r)}
               </option>
             ))}
           </select>
@@ -1045,7 +992,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
               <option value="">None</option>
               {comparableRuns.map((r) => (
                 <option key={r.screen_run_id} value={r.screen_run_id}>
-                  {r.run_kind} · {r.matched_count ?? '?'} ({r.screen_run_id.slice(0, 10)})
+                  {runLabel(r)}
                 </option>
               ))}
             </select>
@@ -1053,26 +1000,15 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         )}
 
         <div className="sc-actions">
-          {activeRevision && !runIsActive && (
-            <button
-              type="button"
-              className="sc-btn"
-              disabled={busyAction !== null}
-              onClick={() => void handleRunPreview()}
-              title="Run the $0 quantitative preview for this revision"
-            >
-              $0 Preview
-            </button>
-          )}
-          {activeRevision && !runIsActive && activeRun?.run_kind !== 'full' && (
+          {activeRevision?.lifecycle_status === 'grounded' && !revisionHasRun && (
             <button
               type="button"
               className="sc-btn sc-primary"
-              disabled={busyAction !== null}
-              onClick={() => void handlePrepareFullRun()}
-              title="Compile full plan and review USD cost estimate before running"
+              disabled={busyAction !== null || workingTurnId !== null}
+              onClick={() => void handleRun()}
+              title="Run this revision's plan"
             >
-              Prepare full run
+              Run
             </button>
           )}
           {runIsActive && (
@@ -1099,7 +1035,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
 
         <span className="sc-count">
           {inspectStepId
-            ? `${stepLabel(inspectStepId)} · ${displayedRows.length.toLocaleString('en-US')} rows`
+            ? `${inspectedLabel} · ${displayedRows.length.toLocaleString('en-US')} rows`
             : totalRows > 0
               ? `${displayedRows.length.toLocaleString('en-US')} of ${totalRows.toLocaleString('en-US')}`
               : activeRun
@@ -1115,23 +1051,18 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
             activeSkill={guideSkill}
             onToggleSkill={setGuideSkill}
             revision={activeRevision}
-            activeRun={activeRun}
             turns={turns}
             stepsByTurn={stepsByTurn}
             workingTurnId={workingTurnId}
-            pendingConfirmation={pendingConfirmation}
             busyAction={busyAction}
             onSendGuide={(msg) => void handleSendGuide(msg)}
             onSendEdit={(inst) => void handleSendEdit(inst)}
-            onPrepareFullRun={() => void handlePrepareFullRun()}
-            onConfirmFullRun={(est, revId) => void handleConfirmFullRun(est, revId)}
-            onDismissConfirmation={() => setPendingConfirmation(null)}
           />
         )}
 
         <main className="sc-main">
           <Funnel
-            steps={steps}
+            steps={funnelSteps}
             run={activeRun}
             inspectStepId={inspectStepId}
             onInspectStep={(stepId) => setInspectStepId(stepId)}
@@ -1168,8 +1099,10 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
               !sessionId
                 ? 'Start a screen in the Guide pane or ask the assistant for companies to screen.'
                 : runIsActive
-                  ? `Running ${activeRun?.run_kind ?? 'screen'}… step results update automatically.`
-                  : 'No companies match this screen.'
+                  ? 'Running the screen… each step above updates as it runs.'
+                  : activeRevision && !revisionHasRun
+                    ? 'This plan has not run yet.'
+                    : 'No companies match this screen.'
             }
             diff={inspectStepId ? null : (resultsPayload?.diff ?? null)}
             openTicker={openTicker}
@@ -1200,7 +1133,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
               Next
             </button>
             <span className="sc-status">
-              {inspectStepId ? 'Step preview' : `Page ${page + 1} of ${totalPages}`}
+              {inspectStepId ? 'Step rows' : `Page ${page + 1} of ${totalPages}`}
             </span>
             <span className={error ? 'sc-error' : 'sc-status'} style={{ marginLeft: 'auto' }}>
               {error ?? busyAction ?? (resultsLoading || stepLoading ? 'Loading…' : '')}

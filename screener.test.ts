@@ -4,6 +4,7 @@ import {
   byteLength,
   cellSign,
   citationPublishText,
+  eventsTouchRun,
   columnLabel,
   extractPlanSummary,
   extractRowLocators,
@@ -17,6 +18,7 @@ import {
   isActiveRunStatus,
   isNumericColumn,
   isTerminalRunStatus,
+  mergeStepProgress,
   OUTPUT_MAX_BYTES,
   parseCitationPassage,
   parseGuideResponse,
@@ -28,9 +30,12 @@ import {
   parseSessionSnapshot,
   parseSkillsCatalog,
   parseStepDetailPayload,
+  planSteps,
   stepLabel,
   summarize,
   type Output,
+  type PlanStepInfo,
+  type RevisionRecord,
   type SessionEvent,
 } from './screener.ts'
 
@@ -54,7 +59,7 @@ describe('parseRunResult and typed payload decoders', () => {
         reply: 'Drafted screen.',
         activated_skills: ['ownership-and-insiders'],
         created_revision_id: 'rev_1',
-        preview_run_id: 'run_1',
+        screen_run_id: 'run_1',
       }),
     })
     const guide = parseGuideResponse(fromText)
@@ -62,7 +67,7 @@ describe('parseRunResult and typed payload decoders', () => {
     assert.equal(guide.reply, 'Drafted screen.')
     assert.deepEqual(guide.activated_skills, ['ownership-and-insiders'])
     assert.equal(guide.created_revision_id, 'rev_1')
-    assert.equal(guide.preview_run_id, 'run_1')
+    assert.equal(guide.screen_run_id, 'run_1')
 
     assert.deepEqual(parseRunResult({ kind: 'text', text: 'not json' }), {})
   })
@@ -83,14 +88,8 @@ describe('parseRunResult and typed payload decoders', () => {
           revision_id: 'rev_2',
           session_id: 'ses_1',
           version: 2,
-          lifecycle_status: 'preview_ready',
-          cost_estimate: {
-            preview_cost_usd: 0,
-            full_estimated_cost_usd: 1.45,
-            estimated_qual_companies: 18,
-            reused_step_ids: ['u_1111aaaa', 'flt_2222bbbb'],
-            requires_confirmation: true,
-          },
+          lifecycle_status: 'completed',
+          compiled_plan: { steps: [{ id: 'qal_9999cccc', type: 'agent', depends_on: ['flt_2222bbbb'] }] },
         },
       ],
       runs: [
@@ -98,7 +97,6 @@ describe('parseRunResult and typed payload decoders', () => {
           screen_run_id: 'run_2',
           session_id: 'ses_1',
           revision_id: 'rev_2',
-          run_kind: 'preview',
           status: 'succeeded',
           matched_count: 18,
           matched_tickers: ['MSFT', 'NVDA'],
@@ -113,21 +111,25 @@ describe('parseRunResult and typed payload decoders', () => {
           status: 'completed',
           message: 'Found 18 companies.',
           activated_skills: ['quality-compounders'],
-          metadata: { user_message: 'Find tech compounders', created_revision_id: 'rev_2', preview_run_id: 'run_2' },
+          metadata: { user_message: 'Find tech compounders', created_revision_id: 'rev_2', screen_run_id: 'run_2' },
         },
       ],
       last_event_seq: 9,
     })
     assert.equal(snapshot.session?.session_id, 'ses_1')
     assert.equal(snapshot.revisions[0]?.version, 2)
-    assert.deepEqual(snapshot.revisions[0]?.reused_step_ids, ['u_1111aaaa', 'flt_2222bbbb'])
+    assert.deepEqual(snapshot.revisions[0]?.reused_step_ids, [])
+    assert.deepEqual(snapshot.revisions[0]?.compiled_plan?.steps, [
+      { id: 'qal_9999cccc', type: 'agent', depends_on: ['flt_2222bbbb'] },
+    ])
     assert.equal(snapshot.runs[0]?.matched_count, 18)
     assert.equal(snapshot.turns[0]?.user_message, 'Find tech compounders')
+    assert.equal(snapshot.turns[0]?.screen_run_id, 'run_2')
     assert.equal(snapshot.last_event_seq, 9)
 
     const statusPayload = parseRunStatusPayload({
       screen_run_id: 'run_2',
-      run: { screen_run_id: 'run_2', session_id: 'ses_1', revision_id: 'rev_2', run_kind: 'full', status: 'running', spent_usd: 0.42 },
+      run: { screen_run_id: 'run_2', session_id: 'ses_1', revision_id: 'rev_2', status: 'running', spent_usd: 0.42 },
       reused_step_ids: ['u_1111aaaa'],
       steps: [
         {
@@ -142,6 +144,7 @@ describe('parseRunResult and typed payload decoders', () => {
     })
     assert.equal(statusPayload.steps.length, 2)
     assert.equal(statusPayload.steps[0]!.status, 'succeeded')
+    assert.equal(statusPayload.steps[0]!.label, 'Universe')
     assert.equal(statusPayload.steps[0]!.reused, true)
     assert.equal(statusPayload.steps[1]!.status, 'running')
     assert.equal(statusPayload.steps[1]!.reused, false)
@@ -346,7 +349,7 @@ describe('citationPublishText, extractPlanSummary, fitOutput, and summarize', ()
       session_id: 'ses_1',
       version: 1,
       parent_revision_id: null,
-      lifecycle_status: 'preview_ready',
+      lifecycle_status: 'completed',
       draft_spec: {
         title: 'Founder-Led Tech',
         query: 'US tech with insider ownership >= 10% and revenue > $500M',
@@ -358,7 +361,7 @@ describe('citationPublishText, extractPlanSummary, fitOutput, and summarize', ()
         qual_columns: [{ column_id: 'moat', label: 'Moat', question: 'Does it have switching costs?' }],
       },
       grounded_spec: null,
-      cost_estimate: null,
+      compiled_plan: null,
       reused_step_ids: [],
       created_at: null,
       updated_at: null,
@@ -374,10 +377,9 @@ describe('citationPublishText, extractPlanSummary, fitOutput, and summarize', ()
       session_id: 'ses_1234567890',
       revision_id: 'rev_1234567890',
       version: 3,
-      lifecycle_status: 'preview_ready',
+      lifecycle_status: 'completed',
       title: 'Oversized Screen Output',
       run_id: 'run_1234567890',
-      run_kind: 'preview',
       run_status: 'succeeded',
       matched_count: 800,
       tickers: Array.from({ length: 800 }, (_, i) => `T${String(i).padStart(4, '0')}`),
@@ -389,13 +391,6 @@ describe('citationPublishText, extractPlanSummary, fitOutput, and summarize', ()
         row_count: 100 - i,
         reused: i < 10,
       })),
-      cost_estimate: {
-        preview_cost_usd: 0,
-        full_estimated_cost_usd: 2.4,
-        estimated_qual_companies: 30,
-        reused_step_ids: ['u_12345678'],
-        requires_confirmation: true,
-      },
       diff: {
         against_run_id: 'run_prev',
         added_tickers: Array.from({ length: 200 }, (_, i) => `ADD${i}`),
@@ -423,24 +418,21 @@ describe('citationPublishText, extractPlanSummary, fitOutput, and summarize', ()
       {
         title: 'Tech Compounders',
         version: 2,
-        run_kind: 'preview',
-        run_status: 'succeeded',
+        run_status: 'running',
         matched_count: 24,
+        steps: [
+          { id: 'u_1', label: 'Universe', status: 'succeeded', row_count: 500, reused: true },
+          { id: 'qf_2', label: 'XBRL facts', status: 'succeeded', row_count: 80, reused: true },
+          { id: 'qal_3', label: 'Qualitative read', status: 'running', row_count: null, reused: false },
+        ],
         reused_step_ids: ['u_1', 'qf_2'],
         open_ticker: 'MSFT',
-        cost_estimate: {
-          preview_cost_usd: 0,
-          full_estimated_cost_usd: 1.2,
-          estimated_qual_companies: 24,
-          reused_step_ids: ['u_1', 'qf_2'],
-          requires_confirmation: true,
-        },
       },
     )
     assert.match(line, /Screener: "Tech Compounders" \(v2\)/)
-    assert.match(line, /preview succeeded/)
+    assert.match(line, /run running/)
     assert.match(line, /24 matches/)
-    assert.match(line, /est\. \$1\.20 awaiting confirmation/)
+    assert.match(line, /2\/3 steps done/)
     assert.match(line, /2 reused steps/)
     assert.match(line, /citations open for MSFT/)
   })
@@ -471,24 +463,28 @@ describe('following a Guide turn by its session events', () => {
     assert.equal(guideStep(ev(1, 'guide_thought', { text: 'Pharma first, then insider buying.' }))?.text, 'Pharma first, then insider buying.')
     assert.equal(guideStep(ev(2, 'skill_activated', { skill_id: 'insider-cluster' }))?.text, 'Using the insider-cluster skill')
     assert.equal(
-      guideStep(ev(3, 'tool_called', { tool: 'draft_and_ground', args: { instruction: 'Mid-cap pharma' } }))?.text,
-      'Drafting the screen: Mid-cap pharma',
+      guideStep(ev(3, 'tool_called', { tool: 'plan_and_run', args: { instruction: 'Mid-cap pharma' } }))?.text,
+      'Planning and running the screen: Mid-cap pharma',
     )
     assert.equal(guideStep(ev(4, 'tool_called', { tool: 'load_guide_skill', args: { skill_id: 'x' } })), null)
     assert.equal(
       guideStep(ev(5, 'core_step_succeeded', { data: { payload: { step_id: 'u_1234abcd', row_count: 1840 } } }))?.text,
       `${stepLabel('u_1234abcd')}: 1,840 rows`,
     )
-    assert.equal(guideStep(ev(6, 'guide_tool_error', { tool: 'run_preview', error: 'timeout' }))?.kind, 'error')
+    assert.equal(guideStep(ev(6, 'guide_tool_error', { tool: 'plan_and_run', error: 'timeout' }))?.kind, 'error')
     assert.equal(guideStep(ev(7, 'assistant_delta', { text: 'Done' })), null)
     assert.equal(guideStep(ev(8, 'session_created')), null)
+    assert.equal(guideStep(ev(9, 'run_started', { screen_run_id: 'run_1' }))?.text, 'Run started')
+    assert.equal(guideStep(ev(10, 'run_completed', { matched_count: 1240 }))?.text, 'Run finished: 1,240 matches')
+    assert.equal(guideStep(ev(11, 'run_completed', { matched_count: 1 }))?.text, 'Run finished: 1 match')
+    assert.equal(guideStep(ev(12, 'run_failed', {}))?.kind, 'error')
   })
 
   it('counts steps from the turn\'s own start, across pages, and ends on its own completion', () => {
     let follow = newTurnFollow('t2')
     follow = followTurn(follow, [
       ev(1, 'turn_started', { turn_id: 't1' }),
-      ev(2, 'tool_called', { tool: 'run_preview', turn_id: 't1' }),
+      ev(2, 'tool_called', { tool: 'plan_and_run', turn_id: 't1' }),
       ev(3, 'turn_completed', { turn_id: 't1' }),
       ev(4, 'turn_started', { turn_id: 't2' }),
       ev(5, 'guide_thinking', { turn_id: 't2' }),
@@ -501,18 +497,40 @@ describe('following a Guide turn by its session events', () => {
     follow = followTurn(follow, [
       ev(5, 'guide_thinking', { turn_id: 't2' }), // a repeat of a page already read is passed over
       ev(6, 'guide_thought', { text: 'Ground pharma by SIC.', turn_id: 't2' }),
-      ev(7, 'run_started', { run_kind: 'preview' }),
+      ev(7, 'run_started', { screen_run_id: 'run_7', revision_id: 'rev_7' }),
       ev(8, 'guide_thinking', { turn_id: 't2' }),
       ev(9, 'turn_completed', { turn_id: 't2' }),
-      ev(10, 'tool_called', { tool: 'run_preview', turn_id: 't3' }),
+      ev(10, 'tool_called', { tool: 'plan_and_run', turn_id: 't3' }),
     ])
     assert.equal(follow.ended, 'completed')
     assert.equal(follow.cursor, 9)
+    assert.deepEqual(follow.run, { screenRunId: 'run_7', revisionId: 'rev_7' })
     assert.deepEqual(
       follow.steps.map((s) => s.text),
-      ['Thinking', 'Ground pharma by SIC.', 'Preview started', 'Thinking'],
+      ['Thinking', 'Ground pharma by SIC.', 'Run started', 'Thinking'],
     )
-    assert.equal(latestGuideLine(follow.steps), 'Preview started')
+    assert.equal(latestGuideLine(follow.steps), 'Run started')
+  })
+
+  it('follows a turn from a cursor read before it began, and leaves an earlier run alone', () => {
+    const follow = followTurn(newTurnFollow('t5', 40), [
+      ev(39, 'run_started', { screen_run_id: 'run_old' }),
+      ev(41, 'turn_started', { turn_id: 't5' }),
+      ev(42, 'run_started', { screen_run_id: 'run_new', revision_id: 'rev_new' }),
+    ])
+    assert.equal(follow.cursor, 42)
+    assert.deepEqual(follow.run, { screenRunId: 'run_new', revisionId: 'rev_new' })
+  })
+
+  it('tells which events say something new of the panel\'s run', () => {
+    const events = [
+      ev(1, 'core_step_started', { screen_run_id: 'run_a' }),
+      ev(2, 'guide_thought', { screen_run_id: 'run_b' }),
+    ]
+    assert.equal(eventsTouchRun(events, 'run_a'), true)
+    assert.equal(eventsTouchRun(events, 'run_b'), false)
+    assert.equal(eventsTouchRun([ev(3, 'run_completed', { screen_run_id: 'run_b' })], 'run_b'), true)
+    assert.equal(eventsTouchRun(events, null), false)
   })
 
   it('ends a turn that failed, even one lost before it recorded its start', () => {
@@ -525,8 +543,112 @@ describe('following a Guide turn by its session events', () => {
 
   it('names a working Guide in the summary', () => {
     assert.equal(
-      summarize({}, { guide_status: 'working', guide_step: 'Running the $0 preview' }),
-      'Screener · Guide working: Running the $0 preview',
+      summarize({}, { guide_status: 'working', guide_step: 'Planning and running the screen' }),
+      'Screener · Guide working: Planning and running the screen',
     )
+  })
+})
+
+describe('the plan\'s steps and their progress', () => {
+  const revision = (plan: Record<string, unknown> | null, reused: string[] = []): RevisionRecord => ({
+    revision_id: 'rev_1',
+    session_id: 'ses_1',
+    version: 1,
+    parent_revision_id: null,
+    lifecycle_status: 'grounded',
+    draft_spec: null,
+    grounded_spec: null,
+    compiled_plan: plan,
+    reused_step_ids: reused,
+    created_at: null,
+    updated_at: null,
+  })
+  const plan = {
+    steps: [
+      { id: 'universe_a1b2c3d4', type: 'code', op: 'resolve_universe' },
+      { id: 'facts_0f0f0f0f', type: 'code', op: 'query_facts', depends_on: ['universe_a1b2c3d4'] },
+      {
+        id: 'moat_12345678',
+        type: 'agent',
+        depends_on: ['facts_0f0f0f0f'],
+        instruction: 'Read the latest 10-K and say whether the company describes switching costs that lock customers in',
+      },
+    ],
+    max_cost_usd: 5,
+    context: {},
+  }
+
+  it('lists a plan\'s steps in order, pending, each with a label', () => {
+    const steps = planSteps(revision(plan))
+    assert.deepEqual(
+      steps.map((s) => [s.step_id, s.status, s.reused]),
+      [
+        ['universe_a1b2c3d4', 'pending', false],
+        ['facts_0f0f0f0f', 'pending', false],
+        ['moat_12345678', 'pending', false],
+      ],
+    )
+    assert.equal(steps[0]!.label, 'Resolve universe')
+    assert.equal(steps[1]!.label, 'Query facts')
+    assert.equal(steps[2]!.type, 'agent')
+    assert.ok(steps[2]!.label.startsWith('Read the latest 10-K'))
+    assert.ok(steps[2]!.label.endsWith('…'))
+    assert.ok(steps[2]!.label.length <= 60)
+    assert.deepEqual(planSteps(null), [])
+    assert.deepEqual(planSteps(revision(null)), [])
+  })
+
+  it('puts the steps reused from the parent run first, done', () => {
+    const edited = {
+      steps: [{ id: 'qal_9999cccc', type: 'agent', depends_on: ['flt_2222bbbb'] }],
+      parent_run_id: 'core_1',
+    }
+    const fromEdit = planSteps(revision(edited, ['u_1111aaaa', 'flt_2222bbbb']))
+    assert.deepEqual(
+      fromEdit.map((s) => [s.step_id, s.label, s.status, s.reused]),
+      [
+        ['u_1111aaaa', 'Universe', 'succeeded', true],
+        ['flt_2222bbbb', 'Quant filter', 'succeeded', true],
+        ['qal_9999cccc', 'Qualitative read', 'pending', false],
+      ],
+    )
+  })
+
+  it('lays the run\'s progress over the plan by step id and adds steps the plan does not hold', () => {
+    const planned = planSteps(revision({ steps: plan.steps }, ['seed_deadbeef']))
+    const progress: PlanStepInfo[] = [
+      {
+        ...planned[1]!,
+        label: 'resolve_universe',
+        status: 'succeeded',
+        total: 1,
+        succeeded: 1,
+        row_count: 5120,
+      },
+      { ...planned[3]!, label: 'moat', status: 'running', total: 40, succeeded: 12, running: 4, cost_usd: 0.31 },
+      { ...planned[0]!, reused: false, status: 'pending' },
+      { ...planned[2]!, step_id: 'extra_00000000', label: 'Extra', status: 'pending' },
+    ]
+    const merged = mergeStepProgress(planned, progress)
+    assert.deepEqual(
+      merged.map((s) => [s.step_id, s.status, s.reused]),
+      [
+        ['seed_deadbeef', 'succeeded', true],
+        ['universe_a1b2c3d4', 'succeeded', false],
+        ['facts_0f0f0f0f', 'pending', false],
+        ['moat_12345678', 'running', false],
+        ['extra_00000000', 'pending', false],
+      ],
+    )
+    assert.equal(merged[1]!.label, 'Resolve universe')
+    assert.equal(merged[1]!.row_count, 5120)
+    assert.equal(merged[3]!.succeeded, 12)
+    assert.equal(merged[3]!.cost_usd, 0.31)
+    assert.deepEqual(mergeStepProgress([], progress), progress)
+  })
+
+  it('labels a planner-named step by its name when it has no op', () => {
+    assert.equal(stepLabel('insider_buys_a1b2c3d4'), 'Insider buys')
+    assert.equal(stepLabel({ step_id: 'calc_a1b2c3d4', op: 'compute' }), 'Compute')
   })
 })

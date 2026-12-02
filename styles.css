@@ -236,38 +236,6 @@
   margin-top: 6px;
 }
 
-/* Cost confirmation card */
-
-.sc-confirm {
-  flex: 0 0 auto;
-  padding: 8px;
-  border-bottom: 1px solid var(--jaspers-border, #e5e5e5);
-  background: var(--jaspers-muted, #fafafa);
-}
-
-.sc-confirm-title {
-  font-weight: 600;
-  margin-bottom: 2px;
-}
-
-.sc-confirm-meta {
-  font-size: 12px;
-  color: var(--jaspers-muted-foreground, #737373);
-  margin-bottom: 6px;
-  font-variant-numeric: tabular-nums;
-}
-
-.sc-confirm-meta strong {
-  color: var(--jaspers-foreground, #171717);
-}
-
-.sc-confirm-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
 /* Conversation turns */
 
 .sc-turns {
@@ -401,6 +369,9 @@
   flex-wrap: wrap;
   gap: 4px;
   min-width: 0;
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 
 .sc-funnel-right {
@@ -423,8 +394,16 @@
   cursor: pointer;
 }
 
-.sc-step-pill:hover {
+.sc-step-pill:hover:not(:disabled) {
   background: var(--jaspers-muted, #f5f5f5);
+}
+
+.sc-step-pill:disabled {
+  cursor: default;
+}
+
+.sc-step-pill-pending {
+  color: var(--jaspers-muted-foreground, #737373);
 }
 
 .sc-step-pill-active {
