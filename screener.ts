@@ -49,6 +49,8 @@ export interface PlanStepInfo {
   row_count: number | null
   cost_usd: number
   reused: boolean
+  started_at: string | null
+  finished_at: string | null
 }
 
 export interface RevisionRecord {
@@ -143,6 +145,24 @@ export interface StepDetailPayload {
   step_id: string | null
   row_count: number
   rows: RowData[]
+  /** What the step was asked to do, as a person reads it: a search's query, an agent's question. */
+  description: string | null
+  /** The companies an agent step reads, those being read first, then the latest finished. */
+  instances: StepInstance[]
+}
+
+/** One company an agent step reads, as the run reports it. */
+export interface StepInstance {
+  key: string
+  company: string
+  status: string
+  /** The agent's note on its answer, or why the read failed. */
+  note: string | null
+  cost_usd: number
+  tool_calls: number
+  last_tool: string | null
+  started_at: string | null
+  finished_at: string | null
 }
 
 export interface CitationPassage {
@@ -602,6 +622,8 @@ export function parsePlanSteps(rawSteps: unknown, reusedStepIds: readonly string
       row_count: rowCount,
       cost_usd: costUsd,
       reused: reusedSet.has(stepId) || item.reused === true,
+      started_at: str(progressObj.started_at),
+      finished_at: str(progressObj.finished_at),
     })
   }
   return steps
@@ -623,6 +645,8 @@ function plannedStep(stepId: string, type: string, op: string | null, label: str
     row_count: null,
     cost_usd: 0,
     reused: false,
+    started_at: null,
+    finished_at: null,
   }
 }
 
@@ -734,12 +758,85 @@ export function parseResultsPayload(raw: Record<string, unknown>): ResultsPayloa
 
 export function parseStepDetailPayload(raw: Record<string, unknown>): StepDetailPayload {
   const rows = Array.isArray(raw.rows) ? raw.rows.filter(isRecord) : []
+  const step = isRecord(raw.step) ? raw.step : {}
+  const toolsByKey = new Map<string, { count: number; last: string | null; at: string }>()
+  for (const call of Array.isArray(raw.tool_calls) ? raw.tool_calls.filter(isRecord) : []) {
+    const key = str(call.item_key)
+    if (!key) continue
+    const seen = toolsByKey.get(key) ?? { count: 0, last: null, at: '' }
+    const at = str(call.created_at) ?? ''
+    toolsByKey.set(key, {
+      count: seen.count + 1,
+      last: at >= seen.at ? str(call.tool_name) : seen.last,
+      at: at >= seen.at ? at : seen.at,
+    })
+  }
+  const instances: StepInstance[] = []
+  for (const item of Array.isArray(raw.instances) ? raw.instances.filter(isRecord) : []) {
+    const key = str(item.instance_key)
+    // A code step runs as one instance, `_`: it has no companies of its own.
+    if (!key || key === '_') continue
+    const output = isRecord(item.output_json) ? item.output_json : {}
+    const tools = toolsByKey.get(key)
+    instances.push({
+      key,
+      company: str(item.company) ?? str(output.ticker) ?? str(output.legal_name) ?? key,
+      status: str(item.status) ?? 'pending',
+      note: str(item.error) ?? str(output._notes),
+      cost_usd: Math.max(0, num(item.cost_usd) ?? 0),
+      tool_calls: tools?.count ?? 0,
+      last_tool: tools?.last ?? null,
+      started_at: str(item.started_at),
+      finished_at: str(item.finished_at),
+    })
+  }
+  const order = (i: StepInstance): number => (i.status === 'running' ? 0 : i.finished_at ? 1 : 2)
+  instances.sort(
+    (a, b) => order(a) - order(b) || (b.finished_at ?? b.started_at ?? '').localeCompare(a.finished_at ?? a.started_at ?? ''),
+  )
   return {
     run_id: str(raw.run_id),
     step_id: str(raw.step_id),
     row_count: Math.max(rows.length, Math.round(num(raw.row_count) ?? rows.length)),
     rows,
+    description: describeStep(step),
+    instances,
   }
+}
+
+const PASSAGES_PREAMBLE = 'Start from the pre-retrieved passages in your input row. '
+
+/** What a step was asked to do, in its own words: an agent's question, a search's query. */
+export function describeStep(step: Record<string, unknown>): string | null {
+  const instruction = str(step.instruction)
+  if (instruction) {
+    return instruction
+      .replace(PASSAGES_PREAMBLE, '')
+      .replace(/\s*Read further only to confirm and cite\.$/, '')
+      .trim()
+  }
+  const params = isRecord(step.params) ? step.params : {}
+  const query = str(params.query)
+  if (str(step.op) === 'search_chunks' && query) {
+    const forms = strArray(params.form_types)
+    const since = str(params.since)
+    return `Searching ${forms.length ? forms.join(', ') : 'all'} filings${since ? ` since ${since}` : ''} for “${query}”`
+  }
+  return null
+}
+
+/** How long from `from` to `to` (or `now`): `45s`, `2:31`, `1:02:03`. */
+export function formatElapsed(from: string | null, to: string | null, now: number): string | null {
+  const start = from ? Date.parse(from) : NaN
+  if (Number.isNaN(start)) return null
+  const end = to ? Date.parse(to) : now
+  const total = Math.max(0, Math.floor(((Number.isNaN(end) ? now : end) - start) / 1000))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const sec = total % 60
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
+  if (m > 0) return `${m}:${String(sec).padStart(2, '0')}`
+  return `${sec}s`
 }
 
 export function parseCitationPassage(raw: Record<string, unknown>, fallbackLocator = ''): CitationPassage {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
+  formatElapsed,
   byteLength,
   cellSign,
   citationPublishText,
@@ -650,5 +651,71 @@ describe('the plan\'s steps and their progress', () => {
   it('labels a planner-named step by its name when it has no op', () => {
     assert.equal(stepLabel('insider_buys_a1b2c3d4'), 'Insider buys')
     assert.equal(stepLabel({ step_id: 'calc_a1b2c3d4', op: 'compute' }), 'Compute')
+  })
+})
+
+describe('a running step\'s work', () => {
+  it('lists the companies an agent step reads, those being read first, with their searches', () => {
+    const detail = parseStepDetailPayload({
+      run_id: 'run_1',
+      step_id: 'qal_1',
+      step: {
+        id: 'qal_1',
+        type: 'agent',
+        instruction:
+          'Start from the pre-retrieved passages in your input row. Fill each field:\n- founder_name: Who? Read further only to confirm and cite.',
+      },
+      instances: [
+        {
+          instance_key: '102402',
+          company: 'UI',
+          status: 'succeeded',
+          cost_usd: 0.021,
+          output_json: { ticker: 'UI', _notes: 'Pera founded it.' },
+          started_at: '2026-12-02T18:57:30Z',
+          finished_at: '2026-12-02T18:57:50Z',
+        },
+        { instance_key: '4104', company: 'NTWK', status: 'running', started_at: '2026-12-02T18:58:00Z' },
+        { instance_key: '777', status: 'pending' },
+        { instance_key: '_', status: 'succeeded' },
+      ],
+      tool_calls: [
+        { item_key: '4104', tool_name: 'search_chunks', created_at: '2026-12-02T18:58:01Z' },
+        { item_key: '4104', tool_name: 'fetch_section', created_at: '2026-12-02T18:58:05Z' },
+      ],
+      rows: null,
+    })
+    assert.equal(detail.description, 'Fill each field:\n- founder_name: Who?')
+    assert.deepEqual(
+      detail.instances.map((i) => [i.company, i.status, i.tool_calls, i.last_tool]),
+      [
+        ['NTWK', 'running', 2, 'fetch_section'],
+        ['UI', 'succeeded', 0, null],
+        ['777', 'pending', 0, null],
+      ],
+    )
+    assert.equal(detail.instances[1]!.note, 'Pera founded it.')
+  })
+
+  it('says what a search step looks for', () => {
+    const detail = parseStepDetailPayload({
+      step: {
+        id: 'sem_1',
+        op: 'search_chunks',
+        params: { query: 'founder CEO', form_types: ['DEF 14A', '10-K'], since: '2024-01-01' },
+      },
+    })
+    assert.equal(detail.description, 'Searching DEF 14A, 10-K filings since 2024-01-01 for “founder CEO”')
+    assert.deepEqual(detail.instances, [])
+  })
+
+  it('counts time as seconds, minutes, and hours', () => {
+    const start = '2026-12-02T18:00:00Z'
+    const at = (s: number): number => Date.parse(start) + s * 1000
+    assert.equal(formatElapsed(start, null, at(45)), '45s')
+    assert.equal(formatElapsed(start, null, at(151)), '2:31')
+    assert.equal(formatElapsed(start, null, at(3723)), '1:02:03')
+    assert.equal(formatElapsed(start, '2026-12-02T18:00:20Z', at(999)), '20s')
+    assert.equal(formatElapsed(null, null, at(1)), null)
   })
 })

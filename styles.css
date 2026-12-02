@@ -966,3 +966,64 @@ th.sc-cite-col {
     transition: none;
   }
 }
+
+.sc-activity {
+  border-bottom: 1px solid var(--jaspers-border, #e5e5e5);
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40%;
+  min-height: 0;
+}
+
+.sc-activity-head {
+  font-weight: 600;
+}
+
+.sc-activity-desc {
+  margin: 0;
+  color: var(--jaspers-muted-foreground, #737373);
+}
+
+.sc-activity-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.sc-activity-item {
+  display: grid;
+  grid-template-columns: 8ch 22ch 6ch 7ch minmax(0, 1fr);
+  gap: 10px;
+  padding: 2px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-activity-company {
+  font-weight: 600;
+}
+
+.sc-activity-running .sc-activity-state {
+  color: var(--jaspers-foreground, #171717);
+}
+
+.sc-activity-succeeded .sc-activity-state,
+.sc-activity-pending .sc-activity-state,
+.sc-activity-ready .sc-activity-state {
+  color: var(--jaspers-muted-foreground, #737373);
+}
+
+.sc-activity-failed .sc-activity-state,
+.sc-activity-blocked .sc-activity-state {
+  color: var(--jaspers-destructive, #dc2626);
+}
+
+.sc-activity-note {
+  color: var(--jaspers-muted-foreground, #737373);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

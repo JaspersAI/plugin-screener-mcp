@@ -1,10 +1,12 @@
 import type { ReactElement } from 'react'
-import type { PlanStepInfo, RunRecord, StepStatus } from './screener'
+import { formatElapsed, type PlanStepInfo, type RunRecord, type StepStatus } from './screener'
 
 interface Props {
   /** The plan's steps in order, each with what the run has reported of it. */
   steps: PlanStepInfo[]
   run: RunRecord | null
+  /** The clock a running step's time is counted against. */
+  now: number
   inspectStepId: string | null
   onInspectStep: (stepId: string | null) => void
 }
@@ -24,7 +26,7 @@ function markSymbol(status: StepStatus): string {
   return ''
 }
 
-export function Funnel({ steps, run, inspectStepId, onInspectStep }: Props): ReactElement | null {
+export function Funnel({ steps, run, now, inspectStepId, onInspectStep }: Props): ReactElement | null {
   if (steps.length === 0 && !run) return null
 
   const totalCost = run ? run.spent_usd : steps.reduce((sum, step) => sum + step.cost_usd, 0)
@@ -34,12 +36,14 @@ export function Funnel({ steps, run, inspectStepId, onInspectStep }: Props): Rea
       <ol className="sc-funnel-steps">
         {steps.map((step) => {
           const active = inspectStepId === step.step_id
-          const progressText =
+          const counted =
             step.type === 'agent' && step.total > 1
               ? `${step.succeeded}/${step.total}`
               : step.row_count !== null
                 ? step.row_count.toLocaleString('en-US')
                 : null
+          const elapsed = step.status === 'running' ? formatElapsed(step.started_at, null, now) : null
+          const progressText = [counted, elapsed].filter(Boolean).join(' · ') || null
           const className = [
             'sc-step-pill',
             active ? 'sc-step-pill-active' : '',

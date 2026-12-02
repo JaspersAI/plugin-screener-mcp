@@ -11,6 +11,7 @@ import {
 import { EvidencePane, type ResolvedLocatorState } from './Evidence'
 import { Funnel } from './Funnel'
 import { GuidePane } from './GuidePane'
+import { StepActivity } from './StepActivity'
 import { Table } from './Table'
 import {
   citationPublishText,
@@ -59,6 +60,8 @@ import './styles.css'
 
 const CONNECTION_ID = 'screener-mcp/jaspers'
 const PAGE_SIZE = 100
+/** How often a running step's companies are read again while it is shown. */
+const STEP_READ_EVERY_MS = 3000
 // A Guide turn and a run report a step every few seconds; read the session's events often enough that each shows
 // as it happens.
 const EVENTS_POLL_MS = 1200
@@ -671,15 +674,37 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     }
   }, [bridge, connReady, sessionId, runId, inspectStepId, page, sort, diffAgainstRunId, resultsNonce, setPage])
 
-  // Inspect an intermediate step (`screen_inspect_step`) when `inspectStepId` is selected.
+  // A clock for running steps' time, ticking only while the run is active.
+  const [now, setNow] = useState<number>(() => Date.now())
   useEffect(() => {
-    if (!connReady || !sessionId || !runId || !inspectStepId) {
+    if (!runIsActive) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [runIsActive])
+
+  // The step whose work is shown: the one picked, or while the run is active the one running (an agent read first).
+  const shownStep = useMemo(() => {
+    if (inspectStepId) return funnelSteps.find((s) => s.step_id === inspectStepId) ?? null
+    if (!runIsActive) return null
+    const running = funnelSteps.filter((s) => s.status === 'running')
+    return running.find((s) => s.type === 'agent') ?? running[0] ?? null
+  }, [funnelSteps, inspectStepId, runIsActive])
+  const shownStepId = shownStep?.step_id ?? null
+  const shownStepRunning = shownStep?.status === 'running'
+  const shownStepStatus = shownStep?.status ?? null
+
+  // Read the shown step (`screen_inspect_step`): its rows, and each company an agent step reads. While it runs it is
+  // read again every few seconds, so companies move from reading to done as they finish.
+  useEffect(() => {
+    if (!connReady || !sessionId || !runId || !shownStepId) {
       setStepDetail(null)
       return
     }
     let live = true
+    setStepDetail((prev) => (prev?.step_id === shownStepId ? prev : null))
     setStepLoading(true)
-    void (async () => {
+    const read = async (): Promise<void> => {
       try {
         const raw = await callSource(
           bridge,
@@ -687,7 +712,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
           {
             session_id: sessionId,
             screen_run_id: runId,
-            step_id: inspectStepId,
+            step_id: shownStepId,
             limit: PAGE_SIZE,
           },
           { fresh: true },
@@ -699,12 +724,17 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       } finally {
         if (live) setStepLoading(false)
       }
-    })()
+    }
+    void read()
+    const timer = shownStepRunning ? setInterval(() => void read(), STEP_READ_EVERY_MS) : null
     return () => {
       live = false
+      if (timer) clearInterval(timer)
     }
-  }, [bridge, connReady, sessionId, runId, inspectStepId])
+  }, [bridge, connReady, sessionId, runId, shownStepId, shownStepRunning, shownStepStatus])
 
+  // The table waits on a step's read only when it shows that step's rows.
+  const stepRowsLoading = inspectStepId !== null && stepLoading
   const displayedRows = inspectStepId ? (stepDetail?.rows ?? EMPTY_ROWS) : (resultsPayload?.rows ?? EMPTY_ROWS)
   const displayedColumns = useMemo(() => inferColumns(displayedRows), [displayedRows])
 
@@ -1064,9 +1094,13 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
           <Funnel
             steps={funnelSteps}
             run={activeRun}
+            now={now}
             inspectStepId={inspectStepId}
             onInspectStep={(stepId) => setInspectStepId(stepId)}
           />
+          {shownStep && (
+            <StepActivity step={shownStep} detail={stepDetail?.step_id === shownStep.step_id ? stepDetail : null} now={now} />
+          )}
 
           {!inspectStepId && resultsPayload?.diff && (
             <div className="sc-diff-strip">
@@ -1093,13 +1127,13 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
             sort={sort}
             sortable={!inspectStepId}
             onSort={handleSort}
-            loading={(resultsLoading || stepLoading) && displayedRows.length === 0}
-            stale={(resultsLoading || stepLoading) && displayedRows.length > 0}
+            loading={(resultsLoading || stepRowsLoading) && displayedRows.length === 0}
+            stale={(resultsLoading || stepRowsLoading) && displayedRows.length > 0}
             empty={
               !sessionId
                 ? 'Start a screen in the Guide pane or ask the assistant for companies to screen.'
                 : runIsActive
-                  ? 'Running the screen… each step above updates as it runs.'
+                  ? 'The results come in here when the run finishes; the running step\'s work is above.'
                   : activeRevision && !revisionHasRun
                     ? 'This plan has not run yet.'
                     : 'No companies match this screen.'
@@ -1136,7 +1170,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
               {inspectStepId ? 'Step rows' : `Page ${page + 1} of ${totalPages}`}
             </span>
             <span className={error ? 'sc-error' : 'sc-status'} style={{ marginLeft: 'auto' }}>
-              {error ?? busyAction ?? (resultsLoading || stepLoading ? 'Loading…' : '')}
+              {error ?? busyAction ?? (resultsLoading || stepRowsLoading ? 'Loading…' : '')}
             </span>
           </footer>
         </main>
