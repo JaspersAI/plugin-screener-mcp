@@ -150,29 +150,20 @@ function ParamField({
   )
 }
 
-function StepBlock({
+/** A step's fields to edit: an agent's instruction, output, model, and check, or a code step's params, or the whole
+ * step as JSON. */
+export function StepFields({
   step,
-  index,
-  count,
+  asJson,
   onChange,
-  onMove,
-  onRemove,
 }: {
   step: Step
-  index: number
-  count: number
+  asJson: boolean
   onChange: (step: Step) => void
-  onMove: (by: number) => void
-  onRemove: () => void
 }): ReactElement {
-  const [asJson, setAsJson] = useState(false)
-  const id = stepId(step)
-  const name = shortId(id)
-  const op = stepOp(step)
-  const refs = stepRefs(step)
+  const name = shortId(stepId(step))
   const params = isRecord(step.params) ? step.params : {}
   const agent = isRecord(step.agent) ? step.agent : {}
-  const reused = isReusedOnly(step)
   const setParam = (key: string, value: unknown): void => onChange({ ...step, params: { ...params, [key]: value } })
   const setAgent = (key: string, value: unknown): void => {
     const next = { ...agent }
@@ -181,11 +172,9 @@ function StepBlock({
     onChange({ ...step, agent: next })
   }
 
-  let body: ReactElement
-  if (reused) {
-    body = <p className="sc-ed-note">Reused as an earlier run left it.</p>
-  } else if (asJson) {
-    body = (
+  if (isReusedOnly(step)) return <p className="sc-ed-note">Reused as an earlier run left it.</p>
+  if (asJson) {
+    return (
       <JsonField
         label={`${name} as JSON`}
         value={step}
@@ -195,8 +184,9 @@ function StepBlock({
         }}
       />
     )
-  } else if (op === 'agent') {
-    body = (
+  }
+  if (stepOp(step) === 'agent') {
+    return (
       <div className="sc-step-body">
         <ParamField
           name="instruction"
@@ -228,16 +218,38 @@ function StepBlock({
         </label>
       </div>
     )
-  } else {
-    body = (
-      <div className="sc-step-body">
-        {Object.entries(params).map(([key, value]) => (
-          <ParamField key={key} name={key} value={value} onChange={(v) => setParam(key, v)} />
-        ))}
-        {Object.keys(params).length === 0 && <p className="sc-ed-note">No params yet: add them as JSON.</p>}
-      </div>
-    )
   }
+  return (
+    <div className="sc-step-body">
+      {Object.entries(params).map(([key, value]) => (
+        <ParamField key={key} name={key} value={value} onChange={(v) => setParam(key, v)} />
+      ))}
+      {Object.keys(params).length === 0 && <p className="sc-ed-note">No params yet: add them as JSON.</p>}
+    </div>
+  )
+}
+
+function StepBlock({
+  step,
+  index,
+  count,
+  onChange,
+  onMove,
+  onRemove,
+}: {
+  step: Step
+  index: number
+  count: number
+  onChange: (step: Step) => void
+  onMove: (by: number) => void
+  onRemove: () => void
+}): ReactElement {
+  const [asJson, setAsJson] = useState(false)
+  const id = stepId(step)
+  const name = shortId(id)
+  const op = stepOp(step)
+  const refs = stepRefs(step)
+  const reused = isReusedOnly(step)
 
   return (
     <li className={`sc-step sc-step-${op === 'agent' ? 'agent' : 'code'}`}>
@@ -282,7 +294,7 @@ function StepBlock({
         </span>
       </div>
       {refs.length > 0 && <div className="sc-step-refs">reads {refs.map(shortId).join(', ')}</div>}
-      {body}
+      <StepFields step={step} asJson={asJson} onChange={onChange} />
     </li>
   )
 }

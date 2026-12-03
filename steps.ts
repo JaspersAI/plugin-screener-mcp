@@ -229,3 +229,78 @@ export function planPublishText(revisionId: string | null, steps: readonly Step[
     JSON.stringify(steps, null, 2),
   ].join('\n')
 }
+
+const OP_WHAT: Record<string, string> = {
+  resolve_universe: 'Picks the companies to start from',
+  query_facts: 'Reads figures from their filings (XBRL)',
+  query_holdings: 'Reads institutional holdings (13F)',
+  query_ownership_stakes: 'Reads 13D/13G ownership stakes',
+  query_insiders: 'Reads insider filings (Forms 3, 4, 5)',
+  query_events: 'Finds filing events',
+  list_filings: 'Lists their filings',
+  search_chunks: 'Searches the text of filings and calls',
+  compute: 'Filters and ranks the companies',
+  collect: 'Collects the answers into columns',
+  document_sweep: 'Reads documents across the companies',
+  agent: 'An agent reads each company and answers',
+}
+
+// Params a step's summary does not list: how steps connect, and what its detail already shows.
+const HIDDEN_PARAMS = new Set(['issuer_ids_from', 'sql', 'key_columns', 'query'])
+
+function compactNumber(value: number): string {
+  const abs = Math.abs(value)
+  for (const [size, suffix] of [
+    [1e12, 'T'],
+    [1e9, 'B'],
+    [1e6, 'M'],
+  ] as const) {
+    if (abs >= size) return `${Number((value / size).toFixed(1))}${suffix}`
+  }
+  return value.toLocaleString('en-US')
+}
+
+function factText(value: unknown): string {
+  if (typeof value === 'number') return compactNumber(value)
+  if (typeof value === 'boolean') return value ? 'yes' : 'no'
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => (isRecord(item) && typeof item.alias === 'string' ? item.alias : factText(item)))
+      .join(', ')
+  }
+  const json = JSON.stringify(value)
+  return json.length > 60 ? `${json.slice(0, 59)}…` : json
+}
+
+/** A step as a person reads it: what it does, the words it works from (a search, a question, SQL), and its settings. */
+export interface StepSummary {
+  what: string
+  /** A search's query, an agent's question, or a compute step's SQL. */
+  detail: string | null
+  /** The detail is SQL, shown as code. */
+  detailIsCode: boolean
+  facts: [name: string, value: string][]
+}
+
+export function stepSummary(step: Step): StepSummary {
+  const op = stepOp(step)
+  const what = OP_WHAT[op] ?? (op || 'Reused from the earlier run')
+  const params = isRecord(step.params) ? step.params : {}
+  if (op === 'agent') {
+    const facts: [string, string][] = []
+    if (isRecord(step.output_schema)) facts.push(['answers', Object.keys(step.output_schema).join(', ')])
+    const agent = isRecord(step.agent) ? step.agent : {}
+    if (typeof agent.model === 'string') facts.push(['model', agent.model])
+    facts.push(['verified', agent.verify === false ? 'no' : 'yes'])
+    return { what, detail: typeof step.instruction === 'string' ? step.instruction : null, detailIsCode: false, facts }
+  }
+  const facts = Object.entries(params)
+    .filter(([key]) => !HIDDEN_PARAMS.has(key))
+    .map(([key, value]): [string, string] => [key, factText(value)])
+  if (typeof params.query === 'string' && params.query) {
+    return { what, detail: `“${params.query}”`, detailIsCode: false, facts }
+  }
+  if (typeof params.sql === 'string') return { what, detail: params.sql, detailIsCode: true, facts }
+  return { what, detail: null, detailIsCode: false, facts }
+}

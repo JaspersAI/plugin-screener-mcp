@@ -13,6 +13,7 @@ import { WorkCards, type CardLine, type WorkCard } from './WorkCards'
 import { RunBoard, type PlanCard } from './RunBoard'
 import { draftForRun, draftOf, planForRun, planOf, planPublishText, type Step } from './steps'
 import { PlanEditor } from './PlanEditor'
+import { PlanReview } from './PlanReview'
 import { StepActivity } from './StepActivity'
 import { Table } from './Table'
 import {
@@ -1183,7 +1184,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       </header>
 
       <div className="sc-body">
-        {editorOpen && (
+        {editorOpen && !planWaiting && (
           <PlanEditor
             key={activeRevision?.revision_id ?? 'none'}
             saved={savedSteps}
@@ -1194,6 +1195,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         )}
 
         <main className="sc-main">
+          {!planWaiting && (
           <RunBoard
             plan={planCard}
             steps={boardSteps}
@@ -1203,30 +1205,21 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
             onInspectStep={(stepId) => setInspectStepId(stepId)}
             spentUsd={activeRun ? activeRun.spent_usd : 0}
           />
+          )}
           {inspectStepId && shownStep && (
             <StepActivity step={shownStep} detail={stepDetail?.step_id === shownStep.step_id ? stepDetail : null} now={now} />
           )}
           {error && <div className="sc-banner-error">{error}</div>}
           {showLive && <WorkCards cards={workCards} now={now} />}
-          {planWaiting && (
-            <section className="sc-ready" aria-label="The plan, waiting to run">
-              <div className="sc-label">Plan ready · not run yet</div>
-              {lastReply && <p className="sc-ready-text">{lastReply}</p>}
-              <div className="sc-ready-actions">
-                <button
-                  type="button"
-                  className="sc-btn sc-primary"
-                  disabled={busy !== null}
-                  onClick={() => void handleRunSteps(null)}
-                >
-                  Run
-                </button>
-                <button type="button" className="sc-btn" onClick={() => setEditorOpen(true)}>
-                  Edit plan
-                </button>
-                <span className="sc-status">Or say what to change in the room’s chat.</span>
-              </div>
-            </section>
+          {planWaiting && activeRevision && (
+            <PlanReview
+              key={activeRevision.revision_id}
+              title={typeof draftOf(activeRevision)?.title === 'string' ? String(draftOf(activeRevision)?.title) : null}
+              guideText={lastReply}
+              saved={savedSteps}
+              canRun={busy === null}
+              onRun={(edited) => void handleRunSteps(edited)}
+            />
           )}
 
           {!inspectStepId && resultsPayload?.diff && (

@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { draftForRun, moveStep, newStep, planForRun, planOf, planPublishText, shortId, stepRefs, type Step } from './steps.ts'
+import {
+  draftForRun,
+  moveStep,
+  newStep,
+  planForRun,
+  planOf,
+  planPublishText,
+  shortId,
+  stepRefs,
+  stepSummary,
+  type Step,
+} from './steps.ts'
 
 const U = 'u_0a1b2c3d'
 const SEM = 'sem_1a2b3c4d'
@@ -190,5 +201,34 @@ describe('the plan for the assistant', () => {
     assert.match(text, /^Screener plan \(revision rev_1\)/)
     assert.deepEqual(JSON.parse(text.slice(text.indexOf('['))), ran)
     assert.equal(planPublishText('rev_1', []), null)
+  })
+})
+
+describe('a step as a person reads it', () => {
+  it('says what each step does, the words it works from, and its settings', () => {
+    assert.deepEqual(stepSummary(ran[0]!), {
+      what: 'Picks the companies to start from',
+      detail: null,
+      detailIsCode: false,
+      facts: [['sector', 'healthcare']],
+    })
+    assert.equal(stepSummary(ran[1]!).detail, '“raised guidance”')
+    assert.equal(stepSummary(ran[2]!).detailIsCode, true)
+    const agent = stepSummary({ ...ran[3]!, output_schema: { verified: 'boolean', quote: 'string' } })
+    assert.equal(agent.detail, 'Did it raise guidance?')
+    assert.deepEqual(agent.facts, [
+      ['answers', 'verified, quote'],
+      ['verified', 'yes'],
+    ])
+    const sized = stepSummary({
+      id: 'pf',
+      type: 'code',
+      op: 'query_facts',
+      params: { min: 2e9, concepts: [{ alias: 'public_float' }] },
+    })
+    assert.deepEqual(sized.facts, [
+      ['min', '2B'],
+      ['concepts', 'public_float'],
+    ])
   })
 })
