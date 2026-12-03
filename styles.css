@@ -845,8 +845,10 @@
 }
 
 .sc-sql-col,
-.sc-sql-step {
+.sc-sql-step,
+.sc-sql-dir {
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .sc-sql-from {
@@ -884,6 +886,11 @@
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+}
+
+.sc-sql-text {
+  width: 100%;
+  padding-right: 64px;
 }
 
 .sc-sql-toggle {

@@ -42,40 +42,49 @@ describe('SQL in plain words', () => {
     )
   })
 
-  it('reads each clause as a line, naming columns, steps, and the values to change', () => {
+  it('sums the SQL up: the steps it combines, each condition, the ranking, the limit, and the columns', () => {
     assert.deepEqual(lines(TOP), [
-      ['Shows', 'company<pf>, highest similarity<sem> called best'],
-      ['Starts from', '[pf]'],
-      ['Combined with', '[sem] matched on (company)'],
-      ['Keeps rows where', "public float<pf> at least {2000000000} and form type<sem> is {'8-K'}"],
-      ['One row per', 'company'],
+      ['Combines', '[pf] [sem]'],
+      ['Keeps rows where', 'public float<pf> at least {2000000000}'],
+      ['and', "form type<sem> is {'8-K'}"],
       ['Ranked by', 'best {highest first}'],
       ['Keeps the first', '{40}'],
+      ['Columns', 'company, best'],
     ])
   })
 
-  it('offers a direction for a ranking that does not say one', () => {
-    assert.deepEqual(lines('SELECT a FROM t ORDER BY a, b DESC NULLS LAST')[2], [
-      'Ranked by',
-      'a {lowest first}, b {highest first} empty ones last',
+  it('keeps BETWEEN whole and drops NULLS LAST from a ranking', () => {
+    assert.deepEqual(lines('SELECT a FROM t WHERE x BETWEEN 1 AND 2 AND y > 3 ORDER BY a, b DESC NULLS LAST'), [
+      ['Combines', '[t]'],
+      ['Keeps rows where', 'x between {1} and {2}'],
+      ['and', 'y above {3}'],
+      ['Ranked by', 'a {lowest first}, b {highest first}'],
+      ['Columns', 'a'],
     ])
-    assert.deepEqual(lines('SELECT a FROM t ORDER BY a NULLS LAST')[2], [
-      'Ranked by',
-      'a {lowest first} empty ones last',
+  })
+
+  it('reads the statement after a WITH list, naming the steps it reads and not its own names', () => {
+    const sql = `WITH ranked AS (SELECT sem.issuer_id, ROW_NUMBER() OVER (PARTITION BY sem.issuer_id) AS rn FROM sem),
+      pivoted AS (SELECT issuer_id, MAX(score) AS max_score FROM ranked WHERE rn <= 3 GROUP BY issuer_id)
+      SELECT flt.issuer_id AS issuer_id, flt.public_float_usd AS public_float_usd, pivoted.max_score AS max_score,
+      CAST(json_object('a', pivoted.max_score) AS VARCHAR) AS _locators
+      FROM flt JOIN pivoted ON flt.issuer_id = pivoted.issuer_id ORDER BY pivoted.max_score DESC NULLS LAST`
+    assert.deepEqual(lines(sql), [
+      ['Combines', '[sem] [flt]'],
+      ['Ranked by', 'max score<pivoted> {highest first}'],
+      ['Columns', 'company, public float, max score'],
     ])
   })
 
   it('does not read SQL it would misstate', () => {
-    assert.equal(readSql('WITH x AS (SELECT 1) SELECT * FROM x'), null)
     assert.equal(readSql('SELECT a FROM t UNION SELECT a FROM u'), null)
     assert.equal(readSql('not sql at all'), null)
   })
 
-  it('keeps LEFT JOIN as one line and LEFT() as a function', () => {
-    assert.deepEqual(lines('SELECT LEFT(name, 3) FROM t LEFT OUTER JOIN u USING (issuer_id)'), [
-      ['Shows', 'left(name, {3})'],
-      ['Starts from', '[t]'],
-      ['Combined with', '[u] matched on (company)'],
+  it('keeps LEFT JOIN as a join and LEFT() as a function', () => {
+    assert.deepEqual(lines('SELECT LEFT(name, 3) AS short FROM t LEFT OUTER JOIN u USING (issuer_id)'), [
+      ['Combines', '[t] [u]'],
+      ['Columns', 'short'],
     ])
   })
 })
@@ -95,7 +104,9 @@ describe('editing the SQL through its reading', () => {
   it('turns a ranking the other way, saying DESC where the SQL said nothing', () => {
     assert.equal(flipDirection(TOP, find('direction')[0]!), TOP.replace('best DESC', 'best ASC'))
     const sql = 'SELECT a FROM t ORDER BY a NULLS LAST'
-    const dir = readSql(sql)![2]!.parts.find((p) => p.kind === 'direction')!
+    const dir = readSql(sql)!
+      .flatMap((l) => l.parts)
+      .find((p) => p.kind === 'direction')!
     assert.equal(
       flipDirection(sql, dir as Extract<SqlPart, { kind: 'direction' }>),
       'SELECT a FROM t ORDER BY a DESC NULLS LAST',

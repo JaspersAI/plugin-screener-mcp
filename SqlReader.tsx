@@ -84,17 +84,28 @@ function Part({ part, sql, onChange }: { part: SqlPart; sql: string; onChange: (
 }
 
 /**
- * A compute step's SQL in plain words, a line per clause, with its numbers, text, and ranking direction editable in
- * place. The SQL itself is a click away; SQL this cannot read in words is shown as it is.
+ * A compute step's SQL summed up in plain words (what it combines, keeps, ranks by, and shows), its numbers, text,
+ * and ranking direction editable in place. The SQL itself is a click away, to edit as text; SQL this cannot sum up
+ * is shown that way.
  */
 export function SqlReader({ sql, onChange }: { sql: string; onChange: (sql: string) => void }): ReactElement {
   const [showSql, setShowSql] = useState(false)
   const lines = readSql(sql)
-  if (!lines) return <pre className="sc-flow-sql">{sql}</pre>
+  const sqlBox = (
+    <textarea
+      className="sc-input sc-ed-text sc-mono sc-sql-text"
+      aria-label="SQL"
+      rows={8}
+      spellCheck={false}
+      value={sql}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  )
+  if (!lines) return sqlBox
   return (
     <div className="sc-sql">
       {showSql ? (
-        <pre className="sc-flow-sql">{sql}</pre>
+        sqlBox
       ) : (
         <dl className="sc-sql-lines">
           {lines.map((line, i) => (

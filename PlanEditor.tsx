@@ -1,4 +1,5 @@
 import { useState, type ReactElement } from 'react'
+import { SqlReader } from './SqlReader'
 import {
   CODE_OPS,
   isReusedOnly,
@@ -221,9 +222,13 @@ export function StepFields({
   }
   return (
     <div className="sc-step-body">
-      {Object.entries(params).map(([key, value]) => (
-        <ParamField key={key} name={key} value={value} onChange={(v) => setParam(key, v)} />
-      ))}
+      {Object.entries(params).map(([key, value]) =>
+        key === 'sql' && typeof value === 'string' ? (
+          <SqlReader key={key} sql={value} onChange={(v) => setParam(key, v)} />
+        ) : (
+          <ParamField key={key} name={key} value={value} onChange={(v) => setParam(key, v)} />
+        ),
+      )}
       {Object.keys(params).length === 0 && <p className="sc-ed-note">No params yet: add them as JSON.</p>}
     </div>
   )

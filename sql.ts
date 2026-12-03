@@ -74,7 +74,7 @@ const HEAD_WORDS: Partial<Record<ClauseKind, Set<string>>> = {
 }
 
 // Statements a reading line by line would misstate.
-const UNREAD = new Set(['WITH', 'UNION', 'INTERSECT', 'EXCEPT', 'WINDOW'])
+const UNREAD = new Set(['WITH', 'UNION', 'INTERSECT', 'EXCEPT'])
 
 interface Clause {
   kind: ClauseKind
@@ -142,19 +142,6 @@ export type SqlPart =
 export interface SqlLine {
   label: string
   parts: SqlPart[]
-}
-
-const LABEL: Record<ClauseKind, string> = {
-  select: 'Shows',
-  from: 'Starts from',
-  join: 'Combined with',
-  where: 'Keeps rows where',
-  group: 'One row per',
-  having: 'Keeps groups where',
-  qualify: 'Keeps rows where',
-  order: 'Ranked by',
-  limit: 'Keeps the first',
-  offset: 'Skips the first',
 }
 
 const WORDS: Record<string, string> = {
@@ -236,7 +223,7 @@ function columnPart(raw: string): SqlPart {
   const last = unquote(pieces[pieces.length - 1]!)
   const from = pieces.length > 1 ? shortId(unquote(pieces.slice(0, -1).join('.'))) : null
   if (last === '*') return { kind: 'text', text: from ? `everything from ${from}` : 'everything' }
-  const name = last === 'issuer_id' ? 'company' : last.replace(/_/g, ' ')
+  const name = columnWords(last)
   return { kind: 'column', name, from, raw }
 }
 
@@ -257,15 +244,36 @@ function items(body: readonly Token[]): Token[][] {
   return out
 }
 
+/** The top-level tokens of `item`: those outside any parentheses. */
+function topLevel(item: readonly Token[]): Token[] {
+  const out: Token[] = []
+  let depth = 0
+  for (const token of item) {
+    if (token.text === ')') depth -= 1
+    if (depth === 0 && significant(token)) out.push(token)
+    if (token.text === '(') depth += 1
+  }
+  return out
+}
+
+/** The name a select item gives its column: its alias, else the column it is. */
+function outputName(item: readonly Token[]): string | null {
+  const top = topLevel(item)
+  const asAt = top.map(upper).lastIndexOf('AS')
+  const named = asAt >= 0 ? top[asAt + 1] : top.length === 1 ? top[0] : undefined
+  if (!named || (named.kind !== 'word' && named.kind !== 'quoted')) return null
+  return unquote(named.text.split('.').pop()!)
+}
+
+function columnWords(name: string): string {
+  return name === 'issuer_id' ? 'company' : name.replace(/_usd$/i, '').replace(/_/g, ' ')
+}
+
 /** What the select list's `n`th column is called, for `GROUP BY 1` and `ORDER BY 2`. */
 function selectName(select: Clause | undefined, n: number): string {
   const item = select ? items(select.body)[n - 1] : undefined
-  const sig = item?.filter(significant) ?? []
-  const asAt = sig.findIndex((t) => upper(t) === 'AS')
-  const named = asAt >= 0 ? sig[asAt + 1] : sig[sig.length - 1]
-  if (!named || (named.kind !== 'word' && named.kind !== 'quoted')) return `column ${n}`
-  const part = columnPart(named.text)
-  return part.kind === 'column' ? part.name : `column ${n}`
+  const name = item ? outputName(item) : null
+  return name ? columnWords(name) : `column ${n}`
 }
 
 function partsOf(tokens: readonly Token[], clause: ClauseKind, select: Clause | undefined): SqlPart[] {
@@ -357,31 +365,119 @@ function missingDirection(item: readonly Token[]): number | null {
   return last ? last.end : null
 }
 
-/** The SQL as lines in plain words, or null when it is not SQL this can read line by line. */
+/** The statement after its WITH list, and the names the WITH list gives. Null when the WITH list is not plain. */
+function mainStatement(tokens: readonly Token[]): { main: Token[]; ctes: Set<string> } | null {
+  const sig = tokens.map((t, i) => [t, i] as const).filter(([t]) => significant(t))
+  if (upper(sig[0]?.[0]) !== 'WITH') return { main: [...tokens], ctes: new Set() }
+  const ctes = new Set<string>()
+  let k = 1
+  if (upper(sig[k]?.[0]) === 'RECURSIVE') k += 1
+  for (;;) {
+    const name = sig[k]?.[0]
+    if (!name || (name.kind !== 'word' && name.kind !== 'quoted') || upper(sig[k + 1]?.[0]) !== 'AS') return null
+    if (sig[k + 2]?.[0].text !== '(') return null
+    ctes.add(unquote(name.text).toLowerCase())
+    let depth = 0
+    let j = k + 2
+    for (; j < sig.length; j += 1) {
+      if (sig[j]![0].text === '(') depth += 1
+      if (sig[j]![0].text === ')') depth -= 1
+      if (depth === 0) break
+    }
+    if (sig[j + 1]?.[0].text === ',') {
+      k = j + 2
+      continue
+    }
+    const start = sig[j + 1]?.[1]
+    return start === undefined ? null : { main: tokens.slice(start), ctes }
+  }
+}
+
+/** The steps the SQL reads, anywhere in it: each name after FROM or JOIN that is not one of its own WITH names. */
+function stepsRead(tokens: readonly Token[], ctes: ReadonlySet<string>): SqlPart[] {
+  const seen = new Set<string>()
+  const steps: SqlPart[] = []
+  tokens.forEach((token, i) => {
+    const word = upper(token)
+    if (word !== 'FROM' && word !== 'JOIN') return
+    const next = nextSignificant(tokens, i)
+    if (!next || (next.kind !== 'word' && next.kind !== 'quoted')) return
+    const name = unquote(next.text)
+    if (ctes.has(name.toLowerCase()) || seen.has(name)) return
+    seen.add(name)
+    if (steps.length > 0) steps.push({ kind: 'text', text: ' ' })
+    steps.push({ kind: 'step', name: shortId(name), raw: next.text })
+  })
+  return steps
+}
+
+/** A condition's tokens split at its top-level ANDs, keeping BETWEEN's own AND. */
+function conditions(body: readonly Token[]): Token[][] {
+  const out: Token[][] = [[]]
+  let depth = 0
+  let between = false
+  for (const token of body) {
+    if (token.text === '(') depth += 1
+    if (token.text === ')') depth -= 1
+    const word = depth === 0 ? upper(token) : ''
+    if (word === 'BETWEEN') between = true
+    if (word === 'AND' && !between) {
+      out.push([])
+      continue
+    }
+    if (word === 'AND') between = false
+    out[out.length - 1]!.push(token)
+  }
+  return out.map((c) => c.slice(Math.max(0, c.findIndex(significant)))).filter((c) => c.some(significant))
+}
+
+function rankingParts(body: readonly Token[], select: Clause | undefined): SqlPart[] {
+  const parts: SqlPart[] = []
+  items(body).forEach((item, n) => {
+    if (n > 0) parts.push({ kind: 'text', text: ', ' })
+    const start = item.findIndex(significant)
+    // NULLS LAST keeps blanks out of the top: SQL needs it said, a person ranking companies does not.
+    const nulls = item.findIndex((t) => upper(t) === 'NULLS')
+    parts.push(...partsOf(item.slice(start, nulls >= 0 ? nulls : item.length), 'order', select))
+    const at = missingDirection(item)
+    if (at !== null) {
+      parts.push({ kind: 'text', text: ' ' }, { kind: 'direction', desc: false, start: at, end: at, insert: true })
+    }
+  })
+  return parts
+}
+
+/**
+ * The SQL summed up as a person reads it: the steps it combines, each condition a row must meet, how it ranks,
+ * how many it keeps, and the columns it gives. What only joins, formats, or cites (CTE plumbing, columns named with
+ * a leading underscore) is left to the SQL itself. Null when it is not SQL this can sum up.
+ */
 export function readSql(sql: string): SqlLine[] | null {
-  const clauses = clausesOf(tokenize(sql))
+  const tokens = tokenize(sql)
+  const statement = mainStatement(tokens)
+  if (!statement) return null
+  const clauses = clausesOf(statement.main)
   if (!clauses) return null
   const select = clauses.find((c) => c.kind === 'select')
-  return clauses.map((clause) => {
-    if (clause.kind !== 'order') return { label: LABEL[clause.kind], parts: partsOf(clause.body, clause.kind, select) }
-    const parts: SqlPart[] = []
-    items(clause.body).forEach((item, n) => {
-      if (n > 0) parts.push({ kind: 'text', text: ', ' })
-      const trimmed = item.slice(item.findIndex(significant))
-      const at = missingDirection(trimmed)
-      if (at === null) {
-        parts.push(...partsOf(trimmed, 'order', select))
-        return
-      }
-      // The direction goes where DESC would: after the expression, before any NULLS FIRST / LAST.
-      const split = trimmed.findIndex((t) => t.end === at) + 1
-      parts.push(...partsOf(trimmed.slice(0, split), 'order', select), { kind: 'text', text: ' ' })
-      parts.push({ kind: 'direction', desc: false, start: at, end: at, insert: true })
-      const rest = partsOf(trimmed.slice(split), 'order', select)
-      if (rest.length > 0) parts.push({ kind: 'text', text: ' ' }, ...rest.filter((part, i) => i > 0 || !isSpace(part)))
-    })
-    return { label: LABEL.order, parts }
-  })
+  const lines: SqlLine[] = []
+  const steps = stepsRead(tokens, statement.ctes)
+  if (steps.length > 0) lines.push({ label: 'Combines', parts: steps })
+  const kept = clauses
+    .filter((c) => c.kind === 'where' || c.kind === 'having' || c.kind === 'qualify')
+    .flatMap((c) => conditions(c.body).map((cond) => partsOf(cond, c.kind, select)))
+  kept.forEach((parts, i) => lines.push({ label: i === 0 ? 'Keeps rows where' : 'and', parts }))
+  const order = clauses.find((c) => c.kind === 'order')
+  if (order) lines.push({ label: 'Ranked by', parts: rankingParts(order.body, select) })
+  const limit = clauses.find((c) => c.kind === 'limit')
+  if (limit) lines.push({ label: 'Keeps the first', parts: partsOf(limit.body, 'limit', select) })
+  const names = select
+    ? items(select.body)
+        .map(outputName)
+        .filter((name): name is string => name !== null && !name.startsWith('_'))
+    : []
+  if (names.length > 0)
+    lines.push({ label: 'Columns', parts: [{ kind: 'text', text: names.map(columnWords).join(', '), muted: true }] })
+  return lines
 }
 
 type Edit = { start: number; end: number }
