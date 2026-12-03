@@ -9,13 +9,17 @@ import {
   type PanelRef,
 } from '@jaspers-ai/sdk'
 import { EvidencePane, type ResolvedLocatorState } from './Evidence'
-import { ActivityLog } from './ActivityLog'
+import { LivePanel, type FeedLine } from './LivePanel'
+import { RunBoard, type PlanCard } from './RunBoard'
 import { draftOf, type Draft } from './draft'
 import { PlanEditor } from './PlanEditor'
 import { StepActivity } from './StepActivity'
 import { Table } from './Table'
 import {
   citationPublishText,
+  coreActivity,
+  emptyRunActivity,
+  foldRunActivity,
   eventsTouchRun,
   extractRowLocators,
   fitOutput,
@@ -37,11 +41,9 @@ import {
   parseSessionEvents,
   parseSessionSnapshot,
   parseStepDetailPayload,
-  planningLines,
   planSteps,
   stepLabel,
-  stepLine,
-  type ActivityLine,
+  type RunActivity,
   type CitationPassage,
   type GuideStep,
   type PlanStepInfo,
@@ -166,6 +168,8 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const [workingTurnId, setWorkingTurnId] = useState<string | null>(null)
   // The turn whose planning the panel shows: the latest one it followed.
   const [planTurnId, setPlanTurnId] = useState<string | null>(null)
+  // What each run's agents reported as they worked (Core's `agent_activity`), by screen run id.
+  const [runActivity, setRunActivity] = useState<Record<string, RunActivity>>({})
   const followRef = useRef<TurnFollow | null>(null)
   // The last session event seq read, for the session it was read in.
   const eventCursorRef = useRef<{ sessionId: string | null; seq: number }>({ sessionId: null, seq: 0 })
@@ -433,6 +437,21 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         const events = parseSessionEvents(raw)
         const fresh = events.filter((e) => e.seq > cursor)
         if (fresh.length > 0) eventCursorRef.current = { sessionId: targetSessionId, seq: fresh[fresh.length - 1]!.seq }
+        const activity = new Map<string, ReturnType<typeof coreActivity>[]>()
+        for (const event of fresh) {
+          const runOf = typeof event.payload.screen_run_id === 'string' ? event.payload.screen_run_id : null
+          const item = coreActivity(event, runOf)
+          if (item && runOf) activity.set(runOf, [...(activity.get(runOf) ?? []), item])
+        }
+        if (activity.size > 0) {
+          setRunActivity((prev) => {
+            const next = { ...prev }
+            for (const [runOf, items] of activity) {
+              next[runOf] = foldRunActivity(next[runOf] ?? emptyRunActivity(runOf), items.filter((i) => i !== null))
+            }
+            return next
+          })
+        }
         if (eventsTouchRun(fresh, runIdRef.current)) void refreshRunStatus()
         if (fresh.some((e) => isRunLifecycleEvent(e.kind))) void refreshSession(targetSessionId, false)
         if (follow) {
@@ -716,28 +735,79 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     }
   }, [bridge, connReady, sessionId, runId, shownStepId, shownStepRunning, shownStepStatus])
 
-  // What the screen is doing, a line a step: the latest turn's planning while it is this run's (or found none),
-  // the run's steps once the run is the turn's, then what the panel itself is doing and any error.
+  // The plan's card: what the panel itself is doing (checking a changed plan, starting its run), else the latest
+  // turn's planning while it is this run's or has found none yet.
   const planTurn = turns.find((t) => t.turn_id === planTurnId) ?? null
   const planTurnRun = followRef.current?.turnId === planTurnId ? (followRef.current?.run?.screenRunId ?? null) : null
   const planRunId = planTurn?.screen_run_id ?? planTurnRun
-  const activityLines = useMemo((): ActivityLine[] => {
-    const lines: ActivityLine[] = []
-    const working = planTurnId !== null && workingTurnId === planTurnId
-    if (planTurnId && (planRunId === null || planRunId === runId)) {
-      const planning = planningLines(stepsByTurn[planTurnId] ?? [], working)
-      // A turn is live from the moment it is asked, before it reports its first step.
-      if (working && planning.length === 0) {
-        const since = planTurn?.created_at ?? null
-        planning.push({ key: 'starting', text: 'Starting the Guide', state: 'live', from: since, to: null, stepId: null, cost_usd: 0 })
-      }
-      lines.push(...planning)
+  const planning = planTurnId !== null && workingTurnId === planTurnId
+  const planShown = planTurnId !== null && (planRunId === null || planRunId === runId)
+  const planNotes = useMemo(
+    () => (planTurnId ? (stepsByTurn[planTurnId] ?? []).filter((step) => step.kind !== 'thinking' && step.kind !== 'reply') : []),
+    [planTurnId, stepsByTurn],
+  )
+  const planCard = useMemo((): PlanCard | null => {
+    if (busy) return { state: 'live', text: busy.text, from: busy.since, to: null }
+    if (!planShown) return null
+    const latest = planNotes.at(-1)
+    const from = planTurn?.created_at ?? planNotes[0]?.at ?? null
+    if (planning) return { state: 'live', text: latest?.text ?? 'Starting the Guide', from, to: null }
+    if (planTurn?.status === 'failed') {
+      return { state: 'error', text: planTurn.error ?? 'The Guide stopped before it finished.', from, to: planTurn.finished_at }
     }
-    if (runId && (!working || planRunId === runId)) lines.push(...funnelSteps.map(stepLine))
-    if (busy) lines.push({ key: 'busy', text: busy.text, state: 'live', from: busy.since, to: null, stepId: null, cost_usd: 0 })
-    if (error) lines.push({ key: 'error', text: error, state: 'error', from: null, to: null, stepId: null, cost_usd: 0 })
+    return { state: 'done', text: latest?.text ?? 'Planned', from, to: planRunId ? (latest?.at ?? null) : (planTurn?.finished_at ?? null) }
+  }, [busy, planRunId, planShown, planNotes, planTurn, planning])
+
+  // The run's steps show once the run is the one the panel's turn started (or no turn is planning).
+  const boardSteps = runId && (!planning || planRunId === runId) ? funnelSteps : planning ? [] : funnelSteps
+  const activity = runId ? (runActivity[runId] ?? null) : null
+  const stepLabelOf = useMemo(() => new Map(funnelSteps.map((s) => [s.step_id, s.label])), [funnelSteps])
+
+  // Who is working on what now: the Guide while it plans, then each company a running step reads.
+  const workingLines = useMemo((): FeedLine[] => {
+    const lines: FeedLine[] = []
+    if (planCard?.state === 'live') {
+      lines.push({ key: 'plan', at: planNotes.at(-1)?.at ?? planCard.from, who: 'Plan', text: planCard.text, tone: 'plan' })
+    }
+    const runningSteps = funnelSteps.filter((s) => s.status === 'running')
+    const running = new Set(runningSteps.map((s) => s.step_id))
+    const reporting = new Set<string>()
+    for (const [key, a] of Object.entries(activity?.now ?? {})) {
+      if (!running.has(a.step_id)) continue
+      reporting.add(a.step_id)
+      lines.push({ key, at: a.at, who: a.who || stepLabelOf.get(a.step_id) || a.step_id, text: a.text ?? '', tone: 'tool' })
+    }
+    // A step working on its own (a filing search) is on the list as itself, with how far it has come.
+    for (const step of runningSteps) {
+      if (reporting.has(step.step_id)) continue
+      const work = activity?.work[step.step_id]
+      const text = work
+        ? `${work.phase} ${work.done.toLocaleString('en-US')} of ${work.total.toLocaleString('en-US')}`
+        : (step.description ?? 'Working')
+      lines.push({ key: `step:${step.step_id}`, at: step.started_at, who: step.label, text, tone: 'tool' })
+    }
     return lines
-  }, [busy, error, funnelSteps, planRunId, planTurn, planTurnId, runId, stepsByTurn, workingTurnId])
+  }, [activity, funnelSteps, planCard, planNotes, stepLabelOf])
+
+  // Everything done so far, in order: the planning, then what each step and company reported.
+  const feedLines = useMemo((): FeedLine[] => {
+    const lines: FeedLine[] = []
+    if (planShown) {
+      for (const step of planNotes) {
+        lines.push({ key: `g${step.seq}`, at: step.at, who: 'Plan', text: step.text, tone: step.kind === 'error' ? 'error' : 'plan' })
+      }
+    }
+    for (const a of activity?.feed ?? []) {
+      const label = stepLabelOf.get(a.step_id) ?? a.step_id
+      const tone: FeedLine['tone'] =
+        a.kind === 'tool_error' ? 'error' : a.kind === 'done' ? 'done' : a.kind === 'thought' ? 'thought' : a.kind === 'stage' ? 'stage' : a.kind === 'thinking' ? 'thinking' : 'tool'
+      lines.push({ key: `a${a.seq}`, at: a.at, who: a.who || label, text: a.text ?? '', tone })
+    }
+    if (error) lines.push({ key: 'error', at: null, who: 'Error', text: error, tone: 'error' })
+    return lines
+  }, [activity, error, planShown, planNotes, stepLabelOf])
+
+  const showLive = !inspectStepId && (planCard?.state === 'live' || runIsActive)
 
   // The table waits on a step's read only when it shows that step's rows.
   const stepRowsLoading = inspectStepId !== null && stepLoading
@@ -1081,16 +1151,20 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         )}
 
         <main className="sc-main">
-          <ActivityLog
-            lines={activityLines}
+          <RunBoard
+            plan={planCard}
+            steps={boardSteps}
+            work={activity?.work ?? {}}
             now={now}
             inspectStepId={inspectStepId}
             onInspectStep={(stepId) => setInspectStepId(stepId)}
             spentUsd={activeRun ? activeRun.spent_usd : 0}
           />
-          {shownStep && (
+          {inspectStepId && shownStep && (
             <StepActivity step={shownStep} detail={stepDetail?.step_id === shownStep.step_id ? stepDetail : null} now={now} />
           )}
+          {showLive && <LivePanel working={workingLines} feed={feedLines} now={now} />}
+          {!showLive && error && <div className="sc-banner-error">{error}</div>}
 
           {!inspectStepId && resultsPayload?.diff && (
             <div className="sc-diff-strip">
@@ -1111,6 +1185,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
             </div>
           )}
 
+          {!showLive && (
           <Table
             rows={displayedRows}
             columns={displayedColumns}
@@ -1138,6 +1213,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
               }
             }}
           />
+          )}
 
           <footer className="sc-bar sc-foot">
             <button

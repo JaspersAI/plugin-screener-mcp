@@ -278,80 +278,49 @@
   border-top: 1px solid var(--jaspers-border, #e5e5e5);
 }
 
-/* What the screen is doing: a line a step, the live one counting up */
+/* The screen's steps as cards, each with its counts, time, and a bar */
 
-.sc-log {
-  position: relative;
-  flex: 0 1 auto;
+.sc-root {
+  --sc-active: #2563eb;
+}
+
+.sc-board {
+  flex: 0 0 auto;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--jaspers-border, #e5e5e5);
+}
+
+.sc-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sc-card {
   display: flex;
   flex-direction: column;
-  max-height: 45%;
-  min-height: 0;
-  border-bottom: 1px solid var(--jaspers-border, #e5e5e5);
+  gap: 3px;
+  min-width: 0;
+  padding: 8px 10px 9px;
+  border: 1px solid var(--jaspers-border, #e5e5e5);
   background: var(--jaspers-muted, #fafafa);
 }
 
-.sc-log-bar {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  overflow: hidden;
-}
-
-.sc-log-bar::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 30%;
-  background: var(--jaspers-primary, var(--jaspers-foreground, #171717));
-  animation: sc-sweep 1.4s ease-in-out infinite;
-}
-
-@keyframes sc-sweep {
-  from {
-    left: -30%;
-  }
-  to {
-    left: 100%;
-  }
-}
-
-.sc-log-lines {
-  list-style: none;
-  margin: 0;
-  padding: 6px 0;
-  overflow-y: auto;
-  min-height: 0;
-}
-
-.sc-log-line {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) auto auto;
-  align-items: baseline;
-  column-gap: 10px;
-  padding: 3px 12px;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-
-.sc-log-mark {
-  text-align: center;
-  font-weight: 700;
-}
-
-.sc-log-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sc-log-step {
-  border: 0;
+.sc-card:has(.sc-card-button) {
   padding: 0;
+}
+
+.sc-card-button {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px 9px;
+  border: 0;
   background: none;
   color: inherit;
   font: inherit;
@@ -359,47 +328,133 @@
   cursor: pointer;
 }
 
-.sc-log-step:hover {
-  text-decoration: underline;
+.sc-card:hover {
+  border-color: var(--jaspers-muted-foreground, #737373);
 }
 
-.sc-log-time,
-.sc-log-cost {
-  color: var(--jaspers-muted-foreground, #737373);
-  white-space: nowrap;
+.sc-card-running {
+  border-color: var(--sc-active);
+  background: var(--jaspers-background, #fff);
 }
 
-.sc-log-done .sc-log-mark {
+.sc-card-pending {
+  opacity: 0.55;
+}
+
+.sc-card-failed,
+.sc-card-cancelled {
+  border-color: var(--jaspers-destructive, #dc2626);
+}
+
+.sc-card-open {
+  outline: 2px solid var(--jaspers-foreground, #171717);
+  outline-offset: -1px;
+}
+
+.sc-card-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sc-card-mark {
+  flex: 0 0 12px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.sc-card-succeeded .sc-card-mark {
   color: var(--jaspers-positive, #15803d);
 }
 
-.sc-log-done .sc-log-text,
-.sc-log-pending .sc-log-text,
-.sc-log-pending .sc-log-mark {
-  color: var(--jaspers-muted-foreground, #737373);
-}
-
-.sc-log-error .sc-log-mark,
-.sc-log-error .sc-log-text {
+.sc-card-failed .sc-card-mark,
+.sc-card-cancelled .sc-card-mark {
   color: var(--jaspers-destructive, #dc2626);
 }
 
-.sc-log-live {
-  background: var(--jaspers-background, #fff);
-  font-weight: 600;
-}
-
-.sc-log-live .sc-log-time {
-  color: var(--jaspers-foreground, #171717);
-}
-
-.sc-log-live .sc-log-mark::before {
+.sc-card-running .sc-card-mark::before {
   content: '';
   display: inline-block;
   width: 9px;
   height: 9px;
-  background: var(--jaspers-primary, var(--jaspers-foreground, #171717));
+  background: var(--sc-active);
   animation: sc-pulse 1s ease-in-out infinite;
+}
+
+.sc-card-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-card-time {
+  flex: 0 0 auto;
+  color: var(--jaspers-muted-foreground, #737373);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sc-card-running .sc-card-time {
+  color: var(--jaspers-foreground, #171717);
+}
+
+.sc-card-facts {
+  padding-left: 18px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-card-desc {
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--jaspers-muted-foreground, #737373);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-card-bar {
+  display: flex;
+  height: 6px;
+  margin-top: 4px;
+  overflow: hidden;
+  background: var(--jaspers-border, #e5e5e5);
+}
+
+.sc-bar-done {
+  background: var(--jaspers-positive, #15803d);
+  transition: width 0.4s ease;
+}
+
+.sc-bar-active {
+  background: var(--sc-active);
+  opacity: 0.45;
+  transition: width 0.4s ease;
+}
+
+.sc-bar-live {
+  opacity: 1;
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--sc-active) 0 8px,
+    color-mix(in srgb, var(--sc-active) 55%, transparent) 8px 16px
+  );
+  background-size: 22.6px 22.6px;
+  animation: sc-stripes 0.8s linear infinite;
+}
+
+.sc-bar-failed {
+  background: var(--jaspers-destructive, #dc2626);
+}
+
+@keyframes sc-stripes {
+  to {
+    background-position: 22.6px 0;
+  }
 }
 
 @keyframes sc-pulse {
@@ -408,15 +463,11 @@
   }
 }
 
-.sc-log-open {
-  box-shadow: inset 3px 0 0 var(--jaspers-primary, var(--jaspers-foreground, #171717));
-}
-
-.sc-log-foot {
+.sc-board-foot {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 12px 6px;
+  padding-top: 8px;
 }
 
 .sc-spend {
@@ -425,6 +476,127 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* Who is working on what now, and everything so far */
+
+.sc-live {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+}
+
+.sc-live-now,
+.sc-live-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  padding: 10px 12px;
+}
+
+.sc-live-now {
+  border-right: 1px solid var(--jaspers-border, #e5e5e5);
+}
+
+.sc-live-empty {
+  color: var(--jaspers-muted-foreground, #737373);
+}
+
+.sc-now-list,
+.sc-feed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.sc-now-row {
+  display: grid;
+  grid-template-columns: minmax(48px, auto) minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 10px;
+  padding: 5px 0;
+  border-bottom: 1px dashed var(--jaspers-border, #e5e5e5);
+}
+
+.sc-now-who {
+  font-weight: 700;
+  color: var(--sc-active);
+  white-space: nowrap;
+}
+
+.sc-now-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-now-time {
+  color: var(--jaspers-muted-foreground, #737373);
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-feed {
+  font-family: var(--jaspers-font-mono, ui-monospace, monospace);
+  font-size: 12px;
+}
+
+.sc-feed-line {
+  display: grid;
+  grid-template-columns: 8ch minmax(0, 16ch) minmax(0, 1fr);
+  column-gap: 10px;
+  padding: 2px 0;
+}
+
+.sc-feed-time {
+  color: var(--jaspers-muted-foreground, #737373);
+}
+
+.sc-feed-who {
+  color: var(--sc-active);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-feed-text {
+  word-break: break-word;
+}
+
+.sc-feed-thinking .sc-feed-text,
+.sc-feed-thought .sc-feed-text {
+  color: var(--jaspers-muted-foreground, #737373);
+}
+
+.sc-feed-thought .sc-feed-text {
+  font-style: italic;
+}
+
+.sc-feed-stage .sc-feed-text {
+  color: #b45309;
+}
+
+.sc-feed-done .sc-feed-text {
+  color: var(--jaspers-positive, #15803d);
+}
+
+.sc-feed-error .sc-feed-text {
+  color: var(--jaspers-destructive, #dc2626);
+}
+
+.sc-feed-plan .sc-feed-who {
+  color: var(--jaspers-foreground, #171717);
+  font-weight: 700;
+}
+
+.sc-banner-error {
+  margin: 8px 12px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--jaspers-destructive, #dc2626);
+  color: var(--jaspers-destructive, #dc2626);
 }
 
 /* Diff summary strip */
@@ -861,6 +1033,14 @@ th.sc-cite-col {
 }
 
 @media (prefers-color-scheme: dark) {
+  .sc-root {
+    --sc-active: #60a5fa;
+  }
+
+  .sc-feed-stage .sc-feed-text {
+    color: #fbbf24;
+  }
+
   .sc-btn:disabled {
     color: #737373;
   }
@@ -871,8 +1051,8 @@ th.sc-cite-col {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sc-log-live .sc-log-mark::before,
-  .sc-log-bar::before {
+  .sc-card-running .sc-card-mark::before,
+  .sc-bar-live {
     animation: none;
   }
 

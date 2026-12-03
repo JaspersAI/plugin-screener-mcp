@@ -10,8 +10,12 @@ import {
   extractRowLocators,
   fitOutput,
   followTurn,
-  planningLines,
-  stepLine,
+  activitySentence,
+  coreActivity,
+  emptyRunActivity,
+  foldRunActivity,
+  shortLine,
+  stepBar,
   guideStep,
   latestGuideLine,
   newTurnFollow,
@@ -684,57 +688,58 @@ describe('a running step\'s work', () => {
   })
 })
 
-describe('what the screen is doing, a line a step', () => {
-  const at = (sec: number): string => new Date(Date.UTC(2026, 11, 2, 10, 0, sec)).toISOString()
-
-  it('times each planning line to the next, keeps the latest live while the turn works, and drops old Thinking', () => {
-    const steps = [
-      { seq: 1, kind: 'thinking' as const, text: 'Thinking', at: at(0) },
-      { seq: 2, kind: 'step' as const, text: 'Writing the plan', at: at(2) },
-      { seq: 3, kind: 'step' as const, text: 'Checking the plan with Research Core', at: at(30) },
-    ]
-    const working = planningLines(steps, true)
-    assert.deepEqual(
-      working.map((l) => [l.text, l.state, l.from, l.to]),
-      [
-        ['Writing the plan', 'done', at(2), at(30)],
-        ['Checking the plan with Research Core', 'live', at(30), null],
-      ],
-    )
-    const done = planningLines([...steps, { seq: 4, kind: 'reply' as const, text: 'Running it.', at: at(40) }], false)
-    assert.equal(done.at(-1)!.state, 'done')
-    assert.equal(done.at(-1)!.from, null, 'a reply has no time of its own')
-    assert.deepEqual(planningLines([{ seq: 1, kind: 'thinking', text: 'Thinking', at: at(0) }], true).map((l) => l.state), ['live'])
+describe('what a run\'s agents are doing, as Core reports it', () => {
+  const activityEvent = (seq: number, payload: Record<string, unknown>, run = 'run_1') => ({
+    seq,
+    kind: 'core_agent_activity',
+    payload: { screen_run_id: run, data: { event_id: seq, created_at: '2026-12-03T05:00:00Z', payload } },
   })
 
-  it('says what each run step is doing or did, in a short sentence', () => {
-    const base = {
-      step_id: 'qal_1',
-      type: 'agent',
-      op: null,
-      label: 'Qualitative read',
-      status: 'running' as const,
-      total: 100,
-      succeeded: 23,
-      failed: 1,
-      running: 8,
-      pending: 68,
-      cancelled: 0,
-      row_count: null,
-      cost_usd: 0.412,
-      reused: false,
-      started_at: at(0),
-      finished_at: null,
+  it('says each action in a short sentence, and leaves out what a person does not read', () => {
+    assert.equal(activitySentence({ kind: 'tool', tool: 'search_chunks', args: { query: 'raised full-year guidance' } }), 'Searching filings for “raised full-year guidance”')
+    assert.equal(activitySentence({ kind: 'tool', tool: 'get_transcript', args: {} }), 'Reading an earnings call')
+    assert.equal(activitySentence({ kind: 'tool', tool: 'new_tool' }), 'Calling new_tool')
+    assert.equal(activitySentence({ kind: 'thought', text: '**Checking the guidance**\n\nThe Q3 call says...' }), 'Checking the guidance')
+    assert.equal(activitySentence({ kind: 'done', status: 'succeeded', verification: 'verified' }), 'Finished: succeeded, verified')
+    assert.equal(activitySentence({ kind: 'usage', tokens_in: 10 }), null)
+    assert.equal(shortLine('One. Two.'), 'One')
+  })
+
+  it('reads a run\'s activity from its session events, by company', () => {
+    const a = coreActivity(activityEvent(5, { step_id: 'qal_1', instance_key: '1045810', ticker: 'NVDA', kind: 'tool', tool: 'list_filings' }), 'run_1')
+    assert.deepEqual(a && [a.step_id, a.who, a.text, a.at], ['qal_1', 'NVDA', 'Listing its filings', '2026-12-03T05:00:00Z'])
+    assert.equal(coreActivity(activityEvent(6, { step_id: 'qal_1', kind: 'thinking' }), 'run_2'), null)
+    assert.equal(coreActivity({ seq: 7, kind: 'core_step_succeeded', payload: { screen_run_id: 'run_1' } }, 'run_1'), null)
+    const sweep = coreActivity(activityEvent(8, { step_id: 'sem_1', instance_key: '_', kind: 'progress', phase: 'searching', done: 40, total: 100 }), 'run_1')
+    assert.deepEqual(sweep?.work, { phase: 'searching', done: 40, total: 100 })
+    assert.equal(sweep?.who, '')
+  })
+
+  it('keeps each company\'s latest action while it works, and lets it go when it is done', () => {
+    const items = [
+      { step_id: 'q', instance_key: '1', ticker: 'NVDA', kind: 'thinking' },
+      { step_id: 'q', instance_key: '2', ticker: 'MSFT', kind: 'tool', tool: 'get_transcript' },
+      { step_id: 'q', instance_key: '1', ticker: 'NVDA', kind: 'tool', tool: 'search_chunks', args: { query: 'guidance' } },
+      { step_id: 'q', instance_key: '2', ticker: 'MSFT', kind: 'done', status: 'succeeded' },
+      { step_id: 'q', instance_key: '1', ticker: 'NVDA', kind: 'usage', tokens_in: 5 },
+      { step_id: 's', instance_key: '_', kind: 'progress', phase: 'searching', done: 3, total: 9 },
+    ].map((p, i) => coreActivity(activityEvent(i + 1, p), 'run_1')!)
+    const folded = foldRunActivity(emptyRunActivity('run_1'), items)
+    assert.deepEqual(Object.values(folded.now).map((a) => [a.who, a.text]), [['NVDA', 'Searching filings for “guidance”']])
+    assert.equal(folded.feed.length, 4, 'usage and progress are not lines')
+    assert.deepEqual(folded.work.s, { phase: 'searching', done: 3, total: 9 })
+  })
+
+  it('fills a step\'s bar from its counts, or from the progress it reports', () => {
+    const step = {
+      step_id: 'q', type: 'agent', op: null, label: 'Qualitative read', description: null, status: 'running' as const,
+      total: 100, succeeded: 25, failed: 5, running: 10, pending: 60, cancelled: 0, row_count: null, cost_usd: 0,
+      reused: false, started_at: null, finished_at: null,
     }
-    const reading = stepLine(base)
-    assert.equal(reading.text, 'Qualitative read: 23 of 100 companies done, 8 reading now, 1 failed')
-    assert.equal(reading.state, 'live')
-    assert.equal(reading.stepId, 'qal_1')
-    const search = { ...base, type: 'code', total: 1, label: 'Semantic search' }
-    assert.equal(stepLine(search).text, 'Semantic search: working')
-    assert.equal(stepLine({ ...search, status: 'succeeded', row_count: 1112, finished_at: at(60) }).text, 'Semantic search: 1,112 companies')
-    assert.equal(stepLine({ ...search, status: 'pending', started_at: null }).state, 'pending')
-    assert.equal(stepLine({ ...search, status: 'failed' }).state, 'error')
-    assert.equal(stepLine({ ...base, status: 'partial' }).text, 'Qualitative read: 23 of 100 companies done, 1 failed')
+    assert.deepEqual(stepBar(step, null), { done: 0.25, active: 0.7, failed: 0.05 })
+    const search = { ...step, type: 'code', total: 1, succeeded: 0, failed: 0, running: 1, pending: 0 }
+    assert.deepEqual(stepBar(search, null), { done: 0, active: 1, failed: 0 })
+    assert.deepEqual(stepBar(search, { done: 25, total: 100 }), { done: 0.25, active: 0.75, failed: 0 })
+    assert.deepEqual(stepBar({ ...search, status: 'succeeded' }, null), { done: 1, active: 0, failed: 0 })
   })
 })

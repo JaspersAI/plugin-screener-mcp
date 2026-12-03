@@ -27,6 +27,8 @@ export interface PlanStepInfo {
   op: string | null
   /** What the step does, as a person reads it. */
   label: string
+  /** What it was asked, in its own words: an agent's question, a search's query. */
+  description: string | null
   status: StepStatus
   total: number
   succeeded: number
@@ -552,6 +554,7 @@ export function parsePlanSteps(rawSteps: unknown, reusedStepIds: readonly string
       type,
       op,
       label,
+      description: describeStep(stepObj),
       status,
       total,
       succeeded,
@@ -569,12 +572,19 @@ export function parsePlanSteps(rawSteps: unknown, reusedStepIds: readonly string
   return steps
 }
 
-function plannedStep(stepId: string, type: string, op: string | null, label: string): PlanStepInfo {
+function plannedStep(
+  stepId: string,
+  type: string,
+  op: string | null,
+  label: string,
+  description: string | null = null,
+): PlanStepInfo {
   return {
     step_id: stepId,
     type,
     op,
     label,
+    description,
     status: 'pending',
     total: 0,
     succeeded: 0,
@@ -604,7 +614,7 @@ export function planSteps(revision: Pick<RevisionRecord, 'compiled_plan' | 'reus
     if (!stepId) continue
     const op = str(item.op)
     const label = stepLabel({ step_id: stepId, op, instruction: str(item.instruction) })
-    planned.push(plannedStep(stepId, str(item.type) ?? 'code', op, label))
+    planned.push(plannedStep(stepId, str(item.type) ?? 'code', op, label, describeStep(item)))
   }
   const inPlan = new Set(planned.map((step) => step.step_id))
   const reused = [...new Set(revision?.reused_step_ids ?? [])]
@@ -626,7 +636,12 @@ export function mergeStepProgress(plan: readonly PlanStepInfo[], progress: reado
   const merged = plan.map((step) => {
     const report = reported.get(step.step_id)
     if (!report || (step.reused && report.status === 'pending')) return step
-    return { ...report, label: step.label, reused: step.reused || report.reused }
+    return {
+      ...report,
+      label: step.label,
+      description: report.description ?? step.description,
+      reused: step.reused || report.reused,
+    }
   })
   const inPlan = new Set(plan.map((step) => step.step_id))
   return [...merged, ...progress.filter((step) => !inPlan.has(step.step_id))]
@@ -779,88 +794,157 @@ export function formatElapsed(from: string | null, to: string | null, now: numbe
   return `${sec}s`
 }
 
-/** One line of what the screen is doing, in a short sentence, with how long it took or has run. */
-export interface ActivityLine {
-  key: string
-  text: string
-  state: 'pending' | 'live' | 'done' | 'error'
-  /** ISO times; a live line's time counts from `from` to now. */
-  from: string | null
-  to: string | null
-  /** The run step it is of, whose rows a click on it shows. */
-  stepId: string | null
-  cost_usd: number
+/** One thing a run's agent (or a step working through items) reported as it worked, from Core's `agent_activity`. */
+export interface CoreActivity {
+  seq: number
+  at: string | null
+  step_id: string
+  /** Who did it: the company (its ticker) a step instance reads, or '' for a step working on its own. */
+  who: string
+  /** What the step instance is working on within itself (a filing), when it reads several at once. */
+  item: string
+  kind: string
+  /** The line a person reads; null for what is not read (token usage, progress). */
+  text: string | null
+  /** For `progress`: how far a step working through items has come. */
+  work: { phase: string; done: number; total: number } | null
+  /** For `done`: how the instance ended. */
+  status: string | null
 }
 
-/**
- * A Guide turn's steps as lines: each one's time runs to the next one's start, the latest is live while the turn
- * works, and a bare "Thinking" shows only while it is the latest.
- */
-export function planningLines(steps: readonly GuideStep[], working: boolean): ActivityLine[] {
-  const shown = steps.filter((step, idx) => step.kind !== 'thinking' || (working && idx === steps.length - 1))
-  return shown.map((step, idx) => {
-    const next = shown[idx + 1]
-    const live = working && !next
-    return {
-      key: `g${step.seq}`,
-      text: step.kind === 'thinking' ? 'Thinking' : step.text,
-      state: step.kind === 'error' ? 'error' : live ? 'live' : 'done',
-      from: step.kind === 'reply' ? null : step.at,
-      to: live ? null : step.kind === 'reply' ? null : (next?.at ?? step.at),
-      stepId: null,
-      cost_usd: 0,
+const THOUGHT_HEADING = /\*\*(.+?)\*\*/
+const LINE_MAX = 110
+
+/** A reasoning summary as one short line: its bold heading, else its first sentence. */
+export function shortLine(text: string): string {
+  const cleaned = text.trim()
+  const heading = THOUGHT_HEADING.exec(cleaned)
+  let line = (heading ? heading[1]! : cleaned.split(/(?<=[.!?])\s|\n/, 1)[0]!).trim().replace(/\.$/, '')
+  if (line.length > LINE_MAX) line = `${line.slice(0, LINE_MAX - 1).trimEnd()}…`
+  return line
+}
+
+function quoted(value: unknown): string {
+  const text = str(value)
+  return text ? ` “${text.length > 60 ? `${text.slice(0, 59)}…` : text}”` : ''
+}
+
+const TOOL_SENTENCES: Record<string, (args: Record<string, unknown>) => string> = {
+  search_chunks: (a) => `Searching filings for${quoted(a.query)}`,
+  list_filings: () => 'Listing its filings',
+  list_sections: () => 'Listing a filing\'s sections',
+  get_section: (a) => `Reading ${str(a.section) ?? str(a.section_id) ?? 'a section'}${str(a.accession_no) ? ` of ${str(a.accession_no)}` : ''}`,
+  search_concepts: (a) => `Looking up${quoted(a.query)} in the XBRL facts`,
+  get_statement_tree: () => 'Reading its financial statements',
+  get_facts: () => 'Reading reported figures',
+  list_transcripts: () => 'Listing its earnings calls',
+  get_transcript: () => 'Reading an earnings call',
+  get_call_materials: () => 'Reading earnings call slides',
+  get_holdings: () => 'Reading 13F holdings',
+  get_ownership_stakes: () => 'Reading 13D/G stakes',
+  get_insider_transactions: () => 'Reading insider trades',
+  calculate: () => 'Calculating',
+}
+
+/** What an `agent_activity` payload says, as a short sentence; null for what a person does not read. */
+export function activitySentence(a: Record<string, unknown>): string | null {
+  switch (str(a.kind)) {
+    case 'thinking':
+      return 'Thinking'
+    case 'thought':
+      return str(a.text) ? shortLine(str(a.text)!) : null
+    case 'tool': {
+      const tool = str(a.tool) ?? 'a tool'
+      const describe = TOOL_SENTENCES[tool]
+      return describe ? describe(isRecord(a.args) ? a.args : {}) : `Calling ${tool}`
     }
-  })
-}
-
-function companies(n: number): string {
-  return `${n.toLocaleString('en-US')} compan${n === 1 ? 'y' : 'ies'}`
-}
-
-/** What a run step is doing or did, as one short sentence. */
-export function stepSentence(step: PlanStepInfo): string {
-  const label = step.label
-  const reads = step.type === 'agent' && step.total > 0
-  switch (step.status) {
-    case 'pending':
-      return step.reused ? `${label}: reused from the last run` : `${label}: waiting`
-    case 'running':
-      if (reads) {
-        const failed = step.failed > 0 ? `, ${step.failed} failed` : ''
-        return `${label}: ${step.succeeded} of ${companies(step.total)} done, ${step.running} reading now${failed}`
-      }
-      return `${label}: working`
-    case 'succeeded': {
-      const rows = step.row_count !== null ? companies(step.row_count) : 'done'
-      return step.reused ? `${label}: ${rows}, reused from the last run` : `${label}: ${rows}`
+    case 'tool_error':
+      return `${str(a.tool) ?? 'A tool'} failed: ${shortLine(str(a.error) ?? 'unknown error')}`
+    case 'stage':
+      return str(a.text) ? shortLine(str(a.text)!) : null
+    case 'done': {
+      const status = str(a.status) ?? 'done'
+      const verification = str(a.verification)
+      return verification ? `Finished: ${status}, ${verification}` : `Finished: ${status}`
     }
-    case 'partial':
-      return `${label}: ${step.succeeded} of ${companies(step.total)} done, ${step.failed} failed`
-    case 'failed':
-      return reads ? `${label}: failed for ${step.failed} of ${companies(step.total)}` : `${label}: failed`
-    case 'cancelled':
-      return `${label}: stopped`
+    default:
+      return null
   }
 }
 
-/** A run step as a line. */
-export function stepLine(step: PlanStepInfo): ActivityLine {
-  const state: ActivityLine['state'] =
-    step.status === 'running'
-      ? 'live'
-      : step.status === 'failed' || step.status === 'cancelled'
-        ? 'error'
-        : step.status === 'pending'
-          ? 'pending'
-          : 'done'
+/** A session event's Core activity for run `screenRunId`, or null when it is not one. */
+export function coreActivity(event: SessionEvent, screenRunId: string | null): CoreActivity | null {
+  if (event.kind !== 'core_agent_activity' || !screenRunId || event.payload.screen_run_id !== screenRunId) return null
+  const data = isRecord(event.payload.data) ? event.payload.data : {}
+  const a = isRecord(data.payload) ? data.payload : {}
+  const stepId = str(a.step_id)
+  if (!stepId) return null
+  const instance = str(a.instance_key)
+  const done = num(a.done)
+  const total = num(a.total)
   return {
-    key: `s:${step.step_id}`,
-    text: stepSentence(step),
-    state,
-    from: step.started_at,
-    to: step.status === 'running' ? null : step.finished_at,
-    stepId: step.step_id,
-    cost_usd: step.cost_usd,
+    seq: event.seq,
+    at: str(data.created_at) ?? event.at ?? null,
+    step_id: stepId,
+    who: str(a.ticker) ?? (instance && instance !== '_' ? instance : ''),
+    item: str(a.item) ?? '',
+    kind: str(a.kind) ?? '',
+    text: activitySentence(a),
+    work: str(a.kind) === 'progress' && done !== null && total !== null ? { phase: str(a.phase) ?? 'working', done, total } : null,
+    status: str(a.status),
+  }
+}
+
+/** What a run's activity shows: the latest lines, what each worker is on now, and how far each step has come. */
+export interface RunActivity {
+  runId: string | null
+  feed: CoreActivity[]
+  /** The latest line of each worker still working, by step, instance, and item. */
+  now: Record<string, CoreActivity>
+  work: Record<string, { phase: string; done: number; total: number }>
+}
+
+export const FEED_MAX = 400
+
+export function emptyRunActivity(runId: string | null): RunActivity {
+  return { runId, feed: [], now: {}, work: {} }
+}
+
+/** `activity` with `items` (in order) added: the feed keeps its latest lines, a worker leaves `now` once done. */
+export function foldRunActivity(activity: RunActivity, items: readonly CoreActivity[]): RunActivity {
+  if (items.length === 0) return activity
+  const feed = [...activity.feed]
+  const now = { ...activity.now }
+  const work = { ...activity.work }
+  for (const a of items) {
+    if (a.work) {
+      work[a.step_id] = a.work
+      continue
+    }
+    if (a.text === null) continue
+    feed.push(a)
+    const key = `${a.step_id}|${a.who}|${a.item}`
+    if (a.kind === 'done') delete now[key]
+    else now[key] = a
+  }
+  return { ...activity, feed: feed.slice(-FEED_MAX), now, work }
+}
+
+/** How far a step has come, as the shares of its bar: done, under way (running or queued), and failed. */
+export function stepBar(
+  step: PlanStepInfo,
+  work: { done: number; total: number } | null,
+): { done: number; active: number; failed: number } {
+  if (work && work.total > 0 && step.status === 'running') {
+    const done = Math.min(1, work.done / work.total)
+    return { done, active: 1 - done, failed: 0 }
+  }
+  const total = Math.max(1, step.total)
+  if (step.status === 'succeeded') return { done: 1, active: 0, failed: 0 }
+  return {
+    done: step.succeeded / total,
+    active: step.status === 'running' ? (step.running + step.pending) / total || 1 - step.succeeded / total : 0,
+    failed: step.failed / total,
   }
 }
 
