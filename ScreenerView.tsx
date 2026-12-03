@@ -11,7 +11,7 @@ import {
 import { EvidencePane, type ResolvedLocatorState } from './Evidence'
 import { LivePanel, type FeedLine } from './LivePanel'
 import { RunBoard, type PlanCard } from './RunBoard'
-import { draftForRun, draftOf, planForRun, planOf, type Step } from './steps'
+import { draftForRun, draftOf, planForRun, planOf, planPublishText, type Step } from './steps'
 import { PlanEditor } from './PlanEditor'
 import { StepActivity } from './StepActivity'
 import { Table } from './Table'
@@ -142,7 +142,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const [page, setPage] = usePanelState<number>(panel, 'page', initial.page ?? 0)
   const [openTicker, setOpenTicker] = usePanelState<string>(panel, 'openTicker', initial.openTicker ?? '')
   const [openLocator, setOpenLocator] = usePanelState<string>(panel, 'openLocator', initial.openLocator ?? '')
-  const [guideFolded, setGuideFolded] = usePanelState<boolean>(panel, 'guideFolded', initial.guideFolded ?? false)
+  const [editorOpen, setEditorOpen] = usePanelState<boolean>(panel, 'planShown', initial.planShown ?? false)
 
   const connections = useData('connections') as
     | Record<string, { status?: string; error?: string | null }>
@@ -917,6 +917,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       columns: displayedColumns,
       steps: funnelSteps.map((s) => ({
         id: s.step_id,
+        op: s.type === 'agent' ? 'agent' : s.op,
         label: s.label,
         status: s.status,
         row_count: s.row_count,
@@ -956,7 +957,11 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
 
   usePublish(panel, { ...publishedOutput })
 
-  // Publish verified citations for the open company as text (`[^loc:v1:...]`) for the assistant.
+  // Publish the plan, whole, and the open company's verified citations (`[^loc:v1:...]`) as text for the assistant.
+  const publishedPlanText = useMemo(
+    () => planPublishText(activeRevision?.revision_id ?? null, savedSteps),
+    [activeRevision, savedSteps],
+  )
   const publishedCitationText = useMemo(() => {
     if (!openTicker) return null
     const items: PublishedCitationItem[] = []
@@ -969,7 +974,8 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     return citationPublishText(openTicker, companyName, items)
   }, [openTicker, openRow, openRowLocators, resolvedCitations])
 
-  usePublishText(panel, publishedCitationText)
+  const publishedText = [publishedPlanText, publishedCitationText].filter(Boolean).join('\n\n') || null
+  usePublishText(panel, publishedText)
 
   function handleSort(column: string): void {
     const nextDir: 'asc' | 'desc' = sort?.column === column && sort.direction === 'desc' ? 'asc' : 'desc'
@@ -1050,11 +1056,11 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       <header className="sc-bar sc-top">
         <button
           type="button"
-          className={guideFolded ? 'sc-btn' : 'sc-btn sc-on'}
-          onClick={() => setGuideFolded(!guideFolded)}
-          title={guideFolded ? 'Show the plan' : 'Hide the plan'}
+          className={editorOpen ? 'sc-btn sc-on' : 'sc-btn'}
+          onClick={() => setEditorOpen(!editorOpen)}
+          title={editorOpen ? 'Hide the plan' : 'Show the plan'}
         >
-          {guideFolded ? 'Plan' : 'Hide plan'}
+          {editorOpen ? 'Hide plan' : 'Plan'}
         </button>
 
         <span className="sc-title" title={screenTitle}>
@@ -1145,7 +1151,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       </header>
 
       <div className="sc-body">
-        {!guideFolded && (
+        {editorOpen && (
           <PlanEditor
             key={activeRevision?.revision_id ?? 'none'}
             saved={savedSteps}

@@ -341,7 +341,8 @@ describe('citationPublishText, fitOutput, and summarize', () => {
       columns: ['revenue', 'operating_margin', 'insider_ownership_pct', 'moat_summary'],
       steps: Array.from({ length: 40 }, (_, i) => ({
         id: `flt_${String(i).padStart(8, '0')}`,
-        label: 'Quant filter',
+        op: 'compute',
+        label: 'flt · compute',
         status: 'succeeded' as const,
         row_count: 100 - i,
         reused: i < 10,
@@ -376,9 +377,9 @@ describe('citationPublishText, fitOutput, and summarize', () => {
         run_status: 'running',
         matched_count: 24,
         steps: [
-          { id: 'u_1', label: 'Universe', status: 'succeeded', row_count: 500, reused: true },
-          { id: 'qf_2', label: 'XBRL facts', status: 'succeeded', row_count: 80, reused: true },
-          { id: 'qal_3', label: 'Qualitative read', status: 'running', row_count: null, reused: false },
+          { id: 'u_1', op: 'resolve_universe', label: 'u · resolve_universe', status: 'succeeded', row_count: 500, reused: true },
+          { id: 'qf_2', op: 'query_facts', label: 'qf · query_facts', status: 'succeeded', row_count: 80, reused: true },
+          { id: 'qal_3', op: 'agent', label: 'qal · agent', status: 'running', row_count: null, reused: false },
         ],
         reused_step_ids: ['u_1', 'qf_2'],
         open_ticker: 'MSFT',

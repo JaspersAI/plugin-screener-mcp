@@ -33,7 +33,7 @@ const StateSchema = z.object({
   /** Focused loc:v1 citation locator inside the open Citation Pane; empty for none. */
   openLocator: z.string().default(''),
   /** Whether the plan editor is collapsed. */
-  guideFolded: z.boolean().default(false),
+  planShown: z.boolean().default(false),
 })
 
 const StepStatusSchema = z.enum(['pending', 'running', 'succeeded', 'partial', 'failed', 'cancelled'])
@@ -48,6 +48,7 @@ const DiffSchema = z.object({
 
 const OutputStepSchema = z.object({
   id: z.string(),
+  op: z.string().nullable(),
   label: z.string(),
   status: StepStatusSchema,
   row_count: z.number().int().nullable(),
@@ -124,7 +125,7 @@ const edit = defineSource({
   tool: 'screen_edit',
   ttlMs: 0,
   description:
-    'Edit filters, columns, or qualitative questions into a new revision reusing unchanged parent steps. ' +
+    'Change a screen into a new revision, reusing the parent run’s unchanged steps: its draft, or its steps as a custom plan. ' +
     'It is planned, not run: screen_run runs it.',
 })
 

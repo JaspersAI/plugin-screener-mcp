@@ -190,11 +190,13 @@ export interface State {
   page: number
   openTicker: string
   openLocator: string
-  guideFolded: boolean
+  planShown: boolean
 }
 
 export interface OutputStep {
   id: string
+  /** The step's code op, or `agent`. */
+  op: string | null
   label: string
   status: StepStatus
   row_count: number | null
