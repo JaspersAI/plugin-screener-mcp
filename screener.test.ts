@@ -15,6 +15,7 @@ import {
   emptyRunActivity,
   foldRunActivity,
   streamLines,
+  workerDoing,
   workerResult,
   shortLine,
   stepBar,
@@ -733,6 +734,8 @@ describe('what a run\'s agents are doing, as Core reports it', () => {
     assert.deepEqual(streamLines(lines.slice(0, 2)).map((a) => a.text), ['Reading an earnings call'])
     const done = { ...lines[0]!, kind: 'done', text: 'Finished: found, verified', status: 'found' }
     assert.equal(workerResult({ key: 'q|NVDA', step_id: 'q', who: 'NVDA', lines, done }), 'found, verified')
+    assert.equal(workerDoing({ key: 'q|NVDA', step_id: 'q', who: 'NVDA', lines, done: null }), 'Reading an earnings call')
+    assert.equal(workerDoing({ key: 'q|NVDA', step_id: 'q', who: 'NVDA', lines: lines.slice(0, 1), done: null }), 'Thinking')
   })
 
   it('fills a step\'s bar from its counts, or from the progress it reports', () => {

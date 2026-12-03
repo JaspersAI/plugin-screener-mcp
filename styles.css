@@ -588,15 +588,20 @@
   color: var(--sc-active);
 }
 
-.sc-wcard-step {
-  flex: 0 1 auto;
+.sc-wcard-doing {
+  flex: 1 1 auto;
   min-width: 0;
-  color: var(--jaspers-muted-foreground, #737373);
-  font-family: var(--jaspers-font-mono, ui-monospace, monospace);
-  font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sc-wcard-done .sc-wcard-doing {
+  color: var(--jaspers-positive, #15803d);
+}
+
+.sc-wcard-failed .sc-wcard-doing {
+  color: var(--jaspers-destructive, #dc2626);
 }
 
 .sc-wcard-time {
@@ -606,14 +611,6 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.sc-wcard-done .sc-wcard-time {
-  color: var(--jaspers-positive, #15803d);
-}
-
-.sc-wcard-failed .sc-wcard-time {
-  color: var(--jaspers-destructive, #dc2626);
 }
 
 .sc-wcard-progress {

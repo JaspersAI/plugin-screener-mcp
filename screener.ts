@@ -944,6 +944,15 @@ export function streamLines(lines: readonly CoreActivity[]): CoreActivity[] {
   return lines.filter((a, i) => a.kind !== 'thinking' || i === lines.length - 1)
 }
 
+/** What a worker is doing now: its latest action, not its thinking between actions. */
+export function workerDoing(worker: RunWorker): string {
+  for (let i = worker.lines.length - 1; i >= 0; i -= 1) {
+    const a = worker.lines[i]!
+    if (a.kind !== 'thinking' && a.kind !== 'done' && a.text) return a.text
+  }
+  return 'Thinking'
+}
+
 /** How a worker ended, from its `done` line: "found, verified". */
 export function workerResult(worker: RunWorker): string | null {
   return worker.done?.text ? worker.done.text.replace(/^Finished: /, '') : null

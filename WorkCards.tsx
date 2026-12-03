@@ -16,6 +16,8 @@ export interface WorkCard {
   title: string
   /** The step it works for, when the title is a company. */
   step: string | null
+  /** What it is doing now, while it works: its latest action. */
+  doing: string | null
   state: 'working' | 'done' | 'failed'
   /** How it ended, once it has: "found, verified". */
   result: string | null
@@ -40,16 +42,14 @@ function n(value: number): string {
 
 function Card({ card, now }: { card: WorkCard; now: number }): ReactElement {
   const streamRef = useRef<HTMLOListElement | null>(null)
-  const shown = useRef(false)
+  // Whether the stream follows its newest line: it does until a person scrolls up to read, and again once they
+  // scroll back to the bottom. Read before new lines land, so a batch of them never reads as scrolled away.
+  const following = useRef(true)
   const lastKey = card.lines.at(-1)?.key
 
-  // A card opens on its latest line, and a new line comes into view as it is added; a person scrolled back to read
-  // stays where they are.
   useEffect(() => {
     const el = streamRef.current
-    if (!el) return
-    if (!shown.current || el.scrollHeight - el.scrollTop - el.clientHeight < 60) el.scrollTop = el.scrollHeight
-    shown.current = true
+    if (el && following.current) el.scrollTop = el.scrollHeight
   }, [lastKey])
 
   const elapsed = formatElapsed(card.from, card.state === 'working' ? null : card.to, now)
@@ -59,9 +59,13 @@ function Card({ card, now }: { card: WorkCard; now: number }): ReactElement {
         <span className="sc-card-mark" aria-hidden="true">
           {MARK[card.state]}
         </span>
-        <span className="sc-wcard-title">{card.title}</span>
-        {card.step && <span className="sc-wcard-step">{card.step}</span>}
-        <span className="sc-wcard-time">{[card.result, elapsed].filter(Boolean).join(' · ')}</span>
+        <span className="sc-wcard-title" title={card.step ?? undefined}>
+          {card.title}
+        </span>
+        <span className="sc-wcard-doing" title={card.result ?? card.doing ?? undefined}>
+          {card.state === 'working' ? card.doing : card.result}
+        </span>
+        <span className="sc-wcard-time">{elapsed}</span>
       </div>
       {card.progress && (
         <div className="sc-wcard-progress">
@@ -76,7 +80,14 @@ function Card({ card, now }: { card: WorkCard; now: number }): ReactElement {
           </span>
         </div>
       )}
-      <ol className="sc-wcard-stream" ref={streamRef}>
+      <ol
+        className="sc-wcard-stream"
+        ref={streamRef}
+        onScroll={(event) => {
+          const el = event.currentTarget
+          following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8
+        }}
+      >
         {card.lines.map((line) => (
           <li key={line.key} className={`sc-wline sc-wline-${line.tone}`}>
             <span className="sc-wline-time">{clock(line.at)}</span>
