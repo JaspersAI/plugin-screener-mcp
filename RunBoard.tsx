@@ -89,8 +89,10 @@ export function RunBoard({ plan, steps, work, now, inspectStepId, onInspectStep,
               <span className="sc-card-mark" aria-hidden="true">
                 {plan.state === 'done' ? '✓' : plan.state === 'error' ? '×' : ''}
               </span>
-              <span className="sc-card-name">{plan.state === 'live' ? plan.text : 'Plan'}</span>
-              <span className="sc-card-time">{formatElapsed(plan.from, plan.to, now) ?? ''}</span>
+              <span className="sc-card-name">Plan</span>
+            </div>
+            <div className="sc-card-sub">
+              {[plan.state === 'live' ? plan.text : null, formatElapsed(plan.from, plan.to, now)].filter(Boolean).join(' · ')}
             </div>
             <Bar done={plan.state === 'live' ? 0 : 1} active={plan.state === 'live' ? 1 : 0} failed={0} live={plan.state === 'live'} />
           </li>
@@ -115,8 +117,8 @@ export function RunBoard({ plan, steps, work, now, inspectStepId, onInspectStep,
                   <span className="sc-card-name">
                     {idx + 1}. {step.label}
                   </span>
-                  <span className="sc-card-time">{[count, time].filter(Boolean).join(' · ')}</span>
                 </div>
+                <div className="sc-card-sub">{[count, time].filter(Boolean).join(' · ') || ' '}</div>
                 <Bar {...stepBar(step, stepWork)} live={step.status === 'running'} />
               </button>
             </li>

@@ -305,8 +305,7 @@
 }
 
 .sc-card {
-  flex: 1 0 140px;
-  max-width: 280px;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -391,22 +390,21 @@
 }
 
 .sc-card-name {
-  flex: 1 1 auto;
-  min-width: 0;
   font-weight: 600;
+  white-space: nowrap;
+}
+
+.sc-card-sub {
+  max-width: 260px;
+  padding-left: 16px;
+  color: var(--jaspers-muted-foreground, #737373);
+  font-variant-numeric: tabular-nums;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.sc-card-time {
-  flex: 0 0 auto;
-  color: var(--jaspers-muted-foreground, #737373);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.sc-card-running .sc-card-time {
+.sc-card-running .sc-card-sub {
   color: var(--jaspers-foreground, #171717);
 }
 
