@@ -229,6 +229,11 @@ describe('a step as a person reads it', () => {
       ['answers', 'verified, quote'],
       ['verified', 'yes'],
     ])
+    const schema = stepSummary({
+      ...ran[3]!,
+      output_schema: { type: 'object', properties: { is_founder_led: { type: 'boolean' }, founder_name: {} } },
+    })
+    assert.deepEqual(schema.facts[0], ['answers', 'is_founder_led, founder_name'])
     const sized = stepSummary({
       id: 'pf',
       type: 'code',

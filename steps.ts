@@ -312,13 +312,20 @@ export interface StepSummary {
   facts: [name: string, value: string][]
 }
 
+/** The fields an agent step answers: its schema's properties, or the keys of a shorthand `{field: type}` schema. */
+function answerFields(schema: unknown): string[] {
+  if (!isRecord(schema)) return []
+  return Object.keys(isRecord(schema.properties) ? schema.properties : schema)
+}
+
 export function stepSummary(step: Step): StepSummary {
   const op = stepOp(step)
   const what = OP_WHAT[op] ?? (op || 'Reused from the earlier run')
   const params = isRecord(step.params) ? step.params : {}
   if (op === 'agent') {
     const facts: [string, string][] = []
-    if (isRecord(step.output_schema)) facts.push(['answers', Object.keys(step.output_schema).join(', ')])
+    const fields = answerFields(step.output_schema)
+    if (fields.length > 0) facts.push(['answers', fields.join(', ')])
     const agent = isRecord(step.agent) ? step.agent : {}
     if (typeof agent.model === 'string') facts.push(['model', agent.model])
     facts.push(['verified', agent.verify === false ? 'no' : 'yes'])
