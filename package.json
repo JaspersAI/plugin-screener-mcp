@@ -1,7 +1,7 @@
 {
   "name": "screener-mcp",
-  "version": "6.11.2",
-  "description": "Jaspers Screener on Research Core: grounded SEC filings, XBRL fundamentals, reconciled insider and institutional ownership %, a plan that runs at once with each step shown as it runs, step inspection, parent-run plan edits, qualitative filing and call reading, and verified loc:v1 citations.",
+  "version": "6.11.3",
+  "description": "Jaspers Screener on Research Core: grounded SEC filings, XBRL fundamentals, reconciled insider and institutional ownership %, a plan shown for review before it runs, each step shown as it runs, step inspection, parent-run plan edits, qualitative filing and call reading, and verified loc:v1 citations.",
   "license": "MIT",
   "private": true,
   "type": "module",
