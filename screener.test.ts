@@ -7,10 +7,11 @@ import {
   citationPublishText,
   eventsTouchRun,
   columnLabel,
-  extractPlanSummary,
   extractRowLocators,
   fitOutput,
   followTurn,
+  planningLines,
+  stepLine,
   guideStep,
   latestGuideLine,
   newTurnFollow,
@@ -29,7 +30,6 @@ import {
   parseRunStatusPayload,
   parseSessionEvents,
   parseSessionSnapshot,
-  parseSkillsCatalog,
   parseStepDetailPayload,
   planSteps,
   stepLabel,
@@ -73,15 +73,7 @@ describe('parseRunResult and typed payload decoders', () => {
     assert.deepEqual(parseRunResult({ kind: 'text', text: 'not json' }), {})
   })
 
-  it('decodes skills catalog, session snapshot, run status, results with diff, step detail, and citations', () => {
-    const skills = parseSkillsCatalog({
-      guide: [{ id: 'ownership-and-insiders', name: 'ownership-and-insiders', description: 'Ownership screens', version: '1.0' }],
-      reader: [{ id: 'moat', name: 'moat', description: 'Moat analysis', version: '1.0' }],
-    })
-    assert.equal(skills.guide.length, 1)
-    assert.equal(skills.guide[0]!.id, 'ownership-and-insiders')
-    assert.equal(skills.reader.length, 1)
-
+  it('decodes session snapshot, run status, results with diff, step detail, and citations', () => {
     const snapshot = parseSessionSnapshot({
       session: { session_id: 'ses_1', title: 'Tech Moat', latest_revision_id: 'rev_2' },
       revisions: [
@@ -320,7 +312,7 @@ describe('stepLabel and reuse detection', () => {
   })
 })
 
-describe('citationPublishText, extractPlanSummary, fitOutput, and summarize', () => {
+describe('citationPublishText, fitOutput, and summarize', () => {
   it('formats citation publish text with [^locator] markers', () => {
     const text = citationPublishText('MSFT', 'Microsoft Corp', [
       {
@@ -342,35 +334,6 @@ describe('citationPublishText, extractPlanSummary, fitOutput, and summarize', ()
     assert.match(text, /^Screener citations for MSFT \(Microsoft Corp\)/)
     assert.match(text, /"Azure enterprise commitments grew 21%\." \[\^loc:v1:sec:v1:acc1:1:2:10-50\]/)
     assert.match(text, /Source: https:\/\/www\.sec\.gov\/example/)
-  })
-
-  it('extracts a human plan summary from a revision draft_spec', () => {
-    const summary = extractPlanSummary({
-      revision_id: 'rev_1',
-      session_id: 'ses_1',
-      version: 1,
-      parent_revision_id: null,
-      lifecycle_status: 'completed',
-      draft_spec: {
-        title: 'Founder-Led Tech',
-        query: 'US tech with insider ownership >= 10% and revenue > $500M',
-        universe: { sector: 'technology', mics: ['XNAS', 'XNYS'], min_public_float_usd: 1e9 },
-        quant_filters: [
-          { kind: 'ownership_pct', alias: 'insider_ownership_pct', bucket: 'insider', op: 'gte', value: 10 },
-          { kind: 'xbrl_fact', alias: 'revenue', op: 'gt', value: 5e8 },
-        ],
-        qual_columns: [{ column_id: 'moat', label: 'Moat', question: 'Does it have switching costs?' }],
-      },
-      grounded_spec: null,
-      compiled_plan: null,
-      reused_step_ids: [],
-      created_at: null,
-      updated_at: null,
-    })
-    assert.equal(summary?.title, 'Founder-Led Tech')
-    assert.equal(summary?.universe.some((u) => u.includes('Public float >= $1.00B')), true)
-    assert.equal(summary?.quantFilters.some((f) => f.includes('Insider ownership >= 10%')), true)
-    assert.equal(summary?.qualColumns[0]?.id, 'moat')
   })
 
   it('guarantees fitOutput always stays at or below 4,096 UTF-8 bytes', () => {
@@ -461,24 +424,25 @@ describe('following a Guide turn by its session events', () => {
   })
 
   it('describes what the Guide did, and says nothing for events a person does not read', () => {
-    assert.equal(guideStep(ev(1, 'guide_thought', { text: 'Pharma first, then insider buying.' }))?.text, 'Pharma first, then insider buying.')
+    assert.equal(guideStep(ev(1, 'guide_thought', { text: 'Pharma first' }))?.text, 'Pharma first')
     assert.equal(guideStep(ev(2, 'skill_activated', { skill_id: 'insider-cluster' }))?.text, 'Using the insider-cluster skill')
     assert.equal(
       guideStep(ev(3, 'tool_called', { tool: 'plan_and_run', args: { instruction: 'Mid-cap pharma' } }))?.text,
-      'Planning and running the screen: Mid-cap pharma',
+      'Planning the screen',
     )
     assert.equal(guideStep(ev(4, 'tool_called', { tool: 'load_guide_skill', args: { skill_id: 'x' } })), null)
-    assert.equal(
-      guideStep(ev(5, 'core_step_succeeded', { data: { payload: { step_id: 'u_1234abcd', row_count: 1840 } } }))?.text,
-      `${stepLabel('u_1234abcd')}: 1,840 rows`,
-    )
+    assert.equal(guideStep(ev(5, 'plan_note', { text: 'Checking the plan with Research Core' }))?.text, 'Checking the plan with Research Core')
     assert.equal(guideStep(ev(6, 'guide_tool_error', { tool: 'plan_and_run', error: 'timeout' }))?.kind, 'error')
-    assert.equal(guideStep(ev(7, 'assistant_delta', { text: 'Done' })), null)
+    assert.deepEqual(guideStep({ ...ev(7, 'assistant_delta', { text: 'Done' }), at: '2026-12-02T10:00:00Z' }), {
+      seq: 7,
+      kind: 'reply',
+      text: 'Done',
+      at: '2026-12-02T10:00:00Z',
+    })
     assert.equal(guideStep(ev(8, 'session_created')), null)
-    assert.equal(guideStep(ev(9, 'run_started', { screen_run_id: 'run_1' }))?.text, 'Run started')
-    assert.equal(guideStep(ev(10, 'run_completed', { matched_count: 1240 }))?.text, 'Run finished: 1,240 matches')
-    assert.equal(guideStep(ev(11, 'run_completed', { matched_count: 1 }))?.text, 'Run finished: 1 match')
-    assert.equal(guideStep(ev(12, 'run_failed', {}))?.kind, 'error')
+    // The run's own steps say what they do: its start and end are not the Guide's lines.
+    assert.equal(guideStep(ev(9, 'run_started', { screen_run_id: 'run_1' })), null)
+    assert.equal(guideStep(ev(10, 'core_step_succeeded', { data: { payload: { step_id: 'u_1', row_count: 1 } } })), null)
   })
 
   it('counts steps from the turn\'s own start, across pages, and ends on its own completion', () => {
@@ -508,9 +472,9 @@ describe('following a Guide turn by its session events', () => {
     assert.deepEqual(follow.run, { screenRunId: 'run_7', revisionId: 'rev_7' })
     assert.deepEqual(
       follow.steps.map((s) => s.text),
-      ['Thinking', 'Ground pharma by SIC.', 'Run started', 'Thinking'],
+      ['Thinking', 'Ground pharma by SIC.', 'Thinking'],
     )
-    assert.equal(latestGuideLine(follow.steps), 'Run started')
+    assert.equal(latestGuideLine(follow.steps), 'Ground pharma by SIC.')
   })
 
   it('follows a turn from a cursor read before it began, and leaves an earlier run alone', () => {
@@ -717,5 +681,60 @@ describe('a running step\'s work', () => {
     assert.equal(formatElapsed(start, null, at(3723)), '1:02:03')
     assert.equal(formatElapsed(start, '2026-12-02T18:00:20Z', at(999)), '20s')
     assert.equal(formatElapsed(null, null, at(1)), null)
+  })
+})
+
+describe('what the screen is doing, a line a step', () => {
+  const at = (sec: number): string => new Date(Date.UTC(2026, 11, 2, 10, 0, sec)).toISOString()
+
+  it('times each planning line to the next, keeps the latest live while the turn works, and drops old Thinking', () => {
+    const steps = [
+      { seq: 1, kind: 'thinking' as const, text: 'Thinking', at: at(0) },
+      { seq: 2, kind: 'step' as const, text: 'Writing the plan', at: at(2) },
+      { seq: 3, kind: 'step' as const, text: 'Checking the plan with Research Core', at: at(30) },
+    ]
+    const working = planningLines(steps, true)
+    assert.deepEqual(
+      working.map((l) => [l.text, l.state, l.from, l.to]),
+      [
+        ['Writing the plan', 'done', at(2), at(30)],
+        ['Checking the plan with Research Core', 'live', at(30), null],
+      ],
+    )
+    const done = planningLines([...steps, { seq: 4, kind: 'reply' as const, text: 'Running it.', at: at(40) }], false)
+    assert.equal(done.at(-1)!.state, 'done')
+    assert.equal(done.at(-1)!.from, null, 'a reply has no time of its own')
+    assert.deepEqual(planningLines([{ seq: 1, kind: 'thinking', text: 'Thinking', at: at(0) }], true).map((l) => l.state), ['live'])
+  })
+
+  it('says what each run step is doing or did, in a short sentence', () => {
+    const base = {
+      step_id: 'qal_1',
+      type: 'agent',
+      op: null,
+      label: 'Qualitative read',
+      status: 'running' as const,
+      total: 100,
+      succeeded: 23,
+      failed: 1,
+      running: 8,
+      pending: 68,
+      cancelled: 0,
+      row_count: null,
+      cost_usd: 0.412,
+      reused: false,
+      started_at: at(0),
+      finished_at: null,
+    }
+    const reading = stepLine(base)
+    assert.equal(reading.text, 'Qualitative read: 23 of 100 companies done, 8 reading now, 1 failed')
+    assert.equal(reading.state, 'live')
+    assert.equal(reading.stepId, 'qal_1')
+    const search = { ...base, type: 'code', total: 1, label: 'Semantic search' }
+    assert.equal(stepLine(search).text, 'Semantic search: working')
+    assert.equal(stepLine({ ...search, status: 'succeeded', row_count: 1112, finished_at: at(60) }).text, 'Semantic search: 1,112 companies')
+    assert.equal(stepLine({ ...search, status: 'pending', started_at: null }).state, 'pending')
+    assert.equal(stepLine({ ...search, status: 'failed' }).state, 'error')
+    assert.equal(stepLine({ ...base, status: 'partial' }).text, 'Qualitative read: 23 of 100 companies done, 1 failed')
   })
 })

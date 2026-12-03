@@ -6,18 +6,6 @@ export type RunStatus = 'submitting' | 'queued' | 'running' | 'succeeded' | 'par
 
 export type StepStatus = 'pending' | 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled'
 
-export interface GuideSkillInfo {
-  id: string
-  name: string
-  description: string
-  version: string
-}
-
-export interface SkillsCatalog {
-  guide: GuideSkillInfo[]
-  reader: GuideSkillInfo[]
-}
-
 export interface TurnRecord {
   turn_id: string
   session_id: string
@@ -188,15 +176,6 @@ export interface SortSpec {
   direction: 'asc' | 'desc'
 }
 
-export interface PlanSummary {
-  title: string
-  query: string
-  universe: string[]
-  quantFilters: string[]
-  qualColumns: { id: string; label: string; question: string }[]
-  hasSemanticPrefilter: boolean
-}
-
 export interface State {
   prompt: string
   guideSkill: string | null
@@ -282,29 +261,6 @@ export function parseRunResult(result: SourceResultLike, rows?: RowData[]): Reco
     return { ...meta, rows: resolvedRows }
   }
   return parseJsonObject(result.text)
-}
-
-export function parseSkillsCatalog(raw: Record<string, unknown>): SkillsCatalog {
-  const readList = (value: unknown): GuideSkillInfo[] => {
-    if (!Array.isArray(value)) return []
-    const out: GuideSkillInfo[] = []
-    for (const item of value) {
-      if (!isRecord(item)) continue
-      const id = str(item.id) ?? str(item.name)
-      if (!id) continue
-      out.push({
-        id,
-        name: str(item.name) ?? id,
-        description: str(item.description) ?? '',
-        version: str(item.version) ?? '1.0.0',
-      })
-    }
-    return out
-  }
-  return {
-    guide: readList(raw.guide),
-    reader: readList(raw.reader),
-  }
 }
 
 export function parseTurnRecord(raw: unknown): TurnRecord | null {
@@ -408,6 +364,8 @@ export interface SessionEvent {
   seq: number
   kind: string
   payload: Record<string, unknown>
+  /** When it was recorded, as an ISO time. */
+  at?: string | null
 }
 
 export function parseSessionEvents(raw: Record<string, unknown>): SessionEvent[] {
@@ -417,47 +375,44 @@ export function parseSessionEvents(raw: Record<string, unknown>): SessionEvent[]
     const seq = num(item.seq)
     const kind = str(item.event_kind)
     if (seq === null || !kind) continue
-    events.push({ seq, kind, payload: isRecord(item.payload) ? item.payload : {} })
+    events.push({ seq, kind, payload: isRecord(item.payload) ? item.payload : {}, at: str(item.created_at) })
   }
   return events.sort((a, b) => a.seq - b.seq)
 }
 
-/** A line of what the Guide did. `thinking` marks a model round begun, worth showing only while it is the latest. */
+/**
+ * A line of what the Guide did. `thinking` marks a model round begun, worth showing only while it is the latest;
+ * `reply` is what the Guide said when it was done.
+ */
 export interface GuideStep {
   seq: number
-  kind: 'thinking' | 'thought' | 'step' | 'error'
+  kind: 'thinking' | 'thought' | 'step' | 'error' | 'reply'
   text: string
+  /** When it happened, as an ISO time. */
+  at: string | null
 }
 
 const GUIDE_TOOL_LINES: Record<string, (args: Record<string, unknown>) => string | null> = {
   list_guide_skills: () => 'Reading the guide skills',
   load_guide_skill: () => null, // skill_activated says it, with the skill
-  plan_and_run: (args) => {
-    const instruction = str(args.instruction)
-    return instruction ? `Planning and running the screen: ${instruction}` : 'Planning and running the screen'
-  },
+  plan_and_run: () => 'Planning the screen',
 }
 
-/** What a `core_*` session event carries of Core's own event: its `data`, or the `payload` inside it. */
-function coreStepData(payload: Record<string, unknown>): Record<string, unknown> {
-  const data = isRecord(payload.data) ? payload.data : {}
-  return isRecord(data.payload) ? data.payload : data
-}
-
-function matchesText(count: number | null): string {
-  return count === null ? '' : `: ${count.toLocaleString('en-US')} match${count === 1 ? '' : 'es'}`
-}
-
-/** What one session event says the Guide did, as a person reads it; null for an event that adds nothing to read. */
+/**
+ * What one session event says the Guide did, as a person reads it; null for an event that adds nothing to read.
+ * The run it starts is not among them: its steps say what they do themselves.
+ */
 export function guideStep(event: SessionEvent): GuideStep | null {
   const { seq, kind, payload } = event
   const line = (stepKind: GuideStep['kind'], text: string | null): GuideStep | null =>
-    text ? { seq, kind: stepKind, text } : null
+    text ? { seq, kind: stepKind, text, at: event.at ?? null } : null
   switch (kind) {
     case 'guide_thinking':
       return line('thinking', 'Thinking')
     case 'guide_thought':
       return line('thought', str(payload.text))
+    case 'plan_note':
+      return line('step', str(payload.text))
     case 'skill_activated':
       return line('step', str(payload.skill_id) ? `Using the ${str(payload.skill_id)} skill` : null)
     case 'tool_called': {
@@ -467,23 +422,8 @@ export function guideStep(event: SessionEvent): GuideStep | null {
     }
     case 'guide_tool_error':
       return line('error', `${str(payload.tool) ?? 'A tool'} failed: ${str(payload.error) ?? 'unknown error'}`)
-    case 'run_started':
-      return line('step', 'Run started')
-    case 'core_step_succeeded': {
-      const data = coreStepData(payload)
-      const stepId = str(data.step_id)
-      const rows = num(data.row_count)
-      if (!stepId) return null
-      return line('step', rows === null ? `${stepLabel(stepId)} done` : `${stepLabel(stepId)}: ${rows.toLocaleString('en-US')} rows`)
-    }
-    case 'run_completed':
-      return line('step', `Run finished${matchesText(num(payload.matched_count))}`)
-    case 'run_partial':
-      return line('step', `Run finished in part${matchesText(num(payload.matched_count))}`)
-    case 'run_cancelled':
-      return line('step', 'Run cancelled')
-    case 'run_failed':
-      return line('error', 'The run failed')
+    case 'assistant_delta':
+      return line('reply', str(payload.text))
     default:
       return null
   }
@@ -562,7 +502,7 @@ export function eventsTouchRun(events: readonly SessionEvent[], screenRunId: str
 /** The latest step worth naming, for the orchestrator: a reasoning summary or an action, not a bare "Thinking". */
 export function latestGuideLine(steps: readonly GuideStep[]): string {
   for (let i = steps.length - 1; i >= 0; i--) {
-    if (steps[i].kind !== 'thinking') return steps[i].text
+    if (steps[i].kind !== 'thinking' && steps[i].kind !== 'reply') return steps[i].text
   }
   return steps.length > 0 ? 'Thinking' : 'Starting'
 }
@@ -837,6 +777,91 @@ export function formatElapsed(from: string | null, to: string | null, now: numbe
   if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
   if (m > 0) return `${m}:${String(sec).padStart(2, '0')}`
   return `${sec}s`
+}
+
+/** One line of what the screen is doing, in a short sentence, with how long it took or has run. */
+export interface ActivityLine {
+  key: string
+  text: string
+  state: 'pending' | 'live' | 'done' | 'error'
+  /** ISO times; a live line's time counts from `from` to now. */
+  from: string | null
+  to: string | null
+  /** The run step it is of, whose rows a click on it shows. */
+  stepId: string | null
+  cost_usd: number
+}
+
+/**
+ * A Guide turn's steps as lines: each one's time runs to the next one's start, the latest is live while the turn
+ * works, and a bare "Thinking" shows only while it is the latest.
+ */
+export function planningLines(steps: readonly GuideStep[], working: boolean): ActivityLine[] {
+  const shown = steps.filter((step, idx) => step.kind !== 'thinking' || (working && idx === steps.length - 1))
+  return shown.map((step, idx) => {
+    const next = shown[idx + 1]
+    const live = working && !next
+    return {
+      key: `g${step.seq}`,
+      text: step.kind === 'thinking' ? 'Thinking' : step.text,
+      state: step.kind === 'error' ? 'error' : live ? 'live' : 'done',
+      from: step.kind === 'reply' ? null : step.at,
+      to: live ? null : step.kind === 'reply' ? null : (next?.at ?? step.at),
+      stepId: null,
+      cost_usd: 0,
+    }
+  })
+}
+
+function companies(n: number): string {
+  return `${n.toLocaleString('en-US')} compan${n === 1 ? 'y' : 'ies'}`
+}
+
+/** What a run step is doing or did, as one short sentence. */
+export function stepSentence(step: PlanStepInfo): string {
+  const label = step.label
+  const reads = step.type === 'agent' && step.total > 0
+  switch (step.status) {
+    case 'pending':
+      return step.reused ? `${label}: reused from the last run` : `${label}: waiting`
+    case 'running':
+      if (reads) {
+        const failed = step.failed > 0 ? `, ${step.failed} failed` : ''
+        return `${label}: ${step.succeeded} of ${companies(step.total)} done, ${step.running} reading now${failed}`
+      }
+      return `${label}: working`
+    case 'succeeded': {
+      const rows = step.row_count !== null ? companies(step.row_count) : 'done'
+      return step.reused ? `${label}: ${rows}, reused from the last run` : `${label}: ${rows}`
+    }
+    case 'partial':
+      return `${label}: ${step.succeeded} of ${companies(step.total)} done, ${step.failed} failed`
+    case 'failed':
+      return reads ? `${label}: failed for ${step.failed} of ${companies(step.total)}` : `${label}: failed`
+    case 'cancelled':
+      return `${label}: stopped`
+  }
+}
+
+/** A run step as a line. */
+export function stepLine(step: PlanStepInfo): ActivityLine {
+  const state: ActivityLine['state'] =
+    step.status === 'running'
+      ? 'live'
+      : step.status === 'failed' || step.status === 'cancelled'
+        ? 'error'
+        : step.status === 'pending'
+          ? 'pending'
+          : 'done'
+  return {
+    key: `s:${step.step_id}`,
+    text: stepSentence(step),
+    state,
+    from: step.started_at,
+    to: step.status === 'running' ? null : step.finished_at,
+    stepId: step.step_id,
+    cost_usd: step.cost_usd,
+  }
 }
 
 export function parseCitationPassage(raw: Record<string, unknown>, fallbackLocator = ''): CitationPassage {
@@ -1142,124 +1167,6 @@ export function stepLabel(step: { step_id: string; op?: string | null; instructi
   }
   if (op) return columnLabel(op)
   return columnLabel(stepId.replace(STEP_HASH_SUFFIX_RE, ''))
-}
-
-// Plan summary for the Guide Pane.
-
-export function extractPlanSummary(revision: RevisionRecord | null): PlanSummary | null {
-  if (!revision) return null
-  const grounded = revision.grounded_spec
-  const draft = (grounded && isRecord(grounded.draft) ? grounded.draft : revision.draft_spec) ?? null
-  if (!draft) return null
-  const title = str(draft.title) ?? ''
-  const query = str(draft.query) ?? ''
-
-  const universe: string[] = []
-  if (isRecord(draft.universe)) {
-    const u = draft.universe
-    if (str(u.sector)) universe.push(`Sector: ${columnLabel(str(u.sector)!)}`)
-    if (str(u.index_code)) universe.push(`Index: ${str(u.index_code)}`)
-    if (str(u.sic_prefix)) universe.push(`SIC ${str(u.sic_prefix)}*`)
-    const mics = strArray(u.mics)
-    if (mics.length > 0) universe.push(`Exchanges: ${mics.join(', ')}`)
-    const queries = strArray(u.queries)
-    if (queries.length > 0) universe.push(`Tickers/queries: ${queries.slice(0, 6).join(', ')}${queries.length > 6 ? '…' : ''}`)
-    const minFloat = num(u.min_public_float_usd)
-    const maxFloat = num(u.max_public_float_usd)
-    if (minFloat !== null && maxFloat !== null) {
-      universe.push(`Public float ${formatUsd(minFloat)} to ${formatUsd(maxFloat)}`)
-    } else if (minFloat !== null) {
-      universe.push(`Public float >= ${formatUsd(minFloat)}`)
-    } else if (maxFloat !== null) {
-      universe.push(`Public float <= ${formatUsd(maxFloat)}`)
-    }
-  }
-
-  const quantFilters: string[] = []
-  if (Array.isArray(draft.quant_filters)) {
-    for (const rawFlt of draft.quant_filters) {
-      if (!isRecord(rawFlt)) continue
-      quantFilters.push(describeQuantFilter(rawFlt))
-    }
-  }
-
-  const qualColumns: { id: string; label: string; question: string }[] = []
-  if (Array.isArray(draft.qual_columns)) {
-    for (const rawCol of draft.qual_columns) {
-      if (!isRecord(rawCol)) continue
-      const id = str(rawCol.column_id)
-      if (!id) continue
-      qualColumns.push({
-        id,
-        label: str(rawCol.label) ?? columnLabel(id),
-        question: str(rawCol.question) ?? '',
-      })
-    }
-  }
-
-  return {
-    title,
-    query,
-    universe,
-    quantFilters,
-    qualColumns,
-    hasSemanticPrefilter: isRecord(draft.semantic_prefilter),
-  }
-}
-
-const COMP_OP_SYMBOL: Record<string, string> = {
-  gt: '>',
-  gte: '>=',
-  lt: '<',
-  lte: '<=',
-  eq: '=',
-  between: 'between',
-}
-
-function describeQuantFilter(flt: Record<string, unknown>): string {
-  const kind = str(flt.kind) ?? ''
-  const alias = str(flt.alias) ?? 'metric'
-  const label = columnLabel(alias)
-  const op = str(flt.op)
-  const val = num(flt.value)
-  const upper = num(flt.upper_value)
-
-  if (kind === 'ownership_pct') {
-    const bucket = str(flt.bucket) ?? 'total'
-    const opSym = (op && COMP_OP_SYMBOL[op]) ?? '>='
-    if (op === 'between' && val !== null && upper !== null) {
-      return `${columnLabel(bucket)} ownership ${val}% to ${upper}%`
-    }
-    return `${columnLabel(bucket)} ownership ${opSym} ${val ?? ''}%`.trim()
-  }
-  if (kind === 'xbrl_fact' || kind === 'xbrl_ratio') {
-    const opSym = (op && COMP_OP_SYMBOL[op]) ?? ''
-    if (op === 'between' && val !== null && upper !== null) {
-      return `${label} ${formatCell(alias, val)} to ${formatCell(alias, upper)}`
-    }
-    if (opSym && val !== null) {
-      return `${label} ${opSym} ${formatCell(alias, val)}`
-    }
-    return label
-  }
-  if (kind === 'insider') {
-    const buyers = num(flt.min_distinct_buyers)
-    const since = str(flt.since)
-    return `${label}: >= ${buyers ?? 1} insider buyer${(buyers ?? 1) === 1 ? '' : 's'}${since ? ` since ${since}` : ''}`
-  }
-  if (kind === 'holdings_13f') {
-    const holders = num(flt.min_holder_count)
-    return `${label}: >= ${holders ?? 1} 13F holder${(holders ?? 1) === 1 ? '' : 's'}`
-  }
-  if (kind === 'ownership_13dg') {
-    const pct = num(flt.min_pct_of_class)
-    return `${label}: 13D/G stake >= ${pct ?? 5}%`
-  }
-  if (kind === 'filing_event') {
-    const types = strArray(flt.event_types)
-    return `${label}: ${types.join(', ') || 'filing event'}`
-  }
-  return label
 }
 
 // Citation text publishing for Terminal's assistant (`usePublishText`).

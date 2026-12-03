@@ -9,8 +9,9 @@ import {
   type PanelRef,
 } from '@jaspers-ai/sdk'
 import { EvidencePane, type ResolvedLocatorState } from './Evidence'
-import { Funnel } from './Funnel'
-import { GuidePane } from './GuidePane'
+import { ActivityLog } from './ActivityLog'
+import { draftOf, type Draft } from './draft'
+import { PlanEditor } from './PlanEditor'
 import { StepActivity } from './StepActivity'
 import { Table } from './Table'
 import {
@@ -35,12 +36,13 @@ import {
   parseRunStatusPayload,
   parseSessionEvents,
   parseSessionSnapshot,
-  parseSkillsCatalog,
   parseStepDetailPayload,
+  planningLines,
   planSteps,
   stepLabel,
+  stepLine,
+  type ActivityLine,
   type CitationPassage,
-  type GuideSkillInfo,
   type GuideStep,
   type PlanStepInfo,
   type PublishedCitationItem,
@@ -120,7 +122,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const ref = useMemo(() => ({ id: panel.id, workspaceId: panel.workspaceId }), [panel.id, panel.workspaceId])
 
   const [prompt, setPrompt] = usePanelState<string>(panel, 'prompt', initial.prompt ?? '')
-  const [guideSkill, setGuideSkill] = usePanelState<string | null>(panel, 'guideSkill', initial.guideSkill ?? null)
+  const [guideSkill] = usePanelState<string | null>(panel, 'guideSkill', initial.guideSkill ?? null)
   const [sessionId, setSessionId] = usePanelState<string | null>(panel, 'sessionId', initial.sessionId ?? null)
   const [revisionId, setRevisionId] = usePanelState<string | null>(panel, 'revisionId', initial.revisionId ?? null)
   const [runId, setRunId] = usePanelState<string | null>(panel, 'runId', initial.runId ?? null)
@@ -152,7 +154,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     connStatus === 'connecting'
   const connReady = !connBlocked
 
-  const [skills, setSkills] = useState<GuideSkillInfo[]>([])
   const [session, setSession] = useState<SessionRecord | null>(null)
   const [revisions, setRevisions] = useState<RevisionRecord[]>([])
   const [runs, setRuns] = useState<RunRecord[]>([])
@@ -163,6 +164,8 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const [lastReply, setLastReply] = useState<string>('')
   const [stepsByTurn, setStepsByTurn] = useState<Record<string, GuideStep[]>>({})
   const [workingTurnId, setWorkingTurnId] = useState<string | null>(null)
+  // The turn whose planning the panel shows: the latest one it followed.
+  const [planTurnId, setPlanTurnId] = useState<string | null>(null)
   const followRef = useRef<TurnFollow | null>(null)
   // The last session event seq read, for the session it was read in.
   const eventCursorRef = useRef<{ sessionId: string | null; seq: number }>({ sessionId: null, seq: 0 })
@@ -179,7 +182,13 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const [stepDetail, setStepDetail] = useState<StepDetailPayload | null>(null)
   const [stepLoading, setStepLoading] = useState<boolean>(false)
 
-  const [busyAction, setBusyAction] = useState<string | null>(null)
+  // What the panel itself is doing (checking a plan, starting a run), and since when.
+  const [busy, setBusy] = useState<{ text: string; since: string } | null>(null)
+  const setBusyAction = useCallback(
+    (text: string | null): void => setBusy(text ? { text, since: new Date().toISOString() } : null),
+    [],
+  )
+  const busyAction = busy?.text ?? null
   const [error, setError] = useState<string | null>(null)
 
   const citationCacheRef = useRef<Map<string, CitationPassage>>(new Map())
@@ -201,24 +210,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     },
     [bridge, ref],
   )
-
-  // Load Tier 1 Guide Skills once connection is available.
-  useEffect(() => {
-    if (!connReady) return
-    let live = true
-    void (async () => {
-      try {
-        const raw = await callSource(bridge, 'screener-mcp/skills', {})
-        if (!live) return
-        setSkills(parseSkillsCatalog(raw).guide)
-      } catch {
-        // Guide skills are optional; keep UI responsive if unavailable.
-      }
-    })()
-    return () => {
-      live = false
-    }
-  }, [bridge, connReady])
 
   const refreshSession = useCallback(
     async (targetSessionId: string, syncSelection = false): Promise<SessionSnapshot | null> => {
@@ -268,6 +259,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     followRef.current = newTurnFollow(turnId, cursor)
     setStepsByTurn((prev) => ({ ...prev, [turnId]: prev[turnId] ?? [] }))
     setWorkingTurnId(turnId)
+    setPlanTurnId(turnId)
   }, [])
 
   // Restore session snapshot when sessionId is present on mount or changes, and go on following a Guide
@@ -391,7 +383,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       const cleaned = message.trim()
       if (!cleaned) return
       setError(null)
-      setBusyAction('Starting the Guide…')
+      setBusyAction('Sending the request to the Guide')
       try {
         // The turn's events all come after what this panel had read before it asked.
         const before = sessionId && eventCursorRef.current.sessionId === sessionId ? eventCursorRef.current.seq : 0
@@ -521,44 +513,34 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     [bridge, showRun],
   )
 
-  const handleRun = useCallback(async (): Promise<void> => {
-    if (!sessionId || !activeRevision) return
-    setError(null)
-    setBusyAction('Starting the run…')
-    try {
-      await startRun(sessionId, activeRevision.revision_id)
-    } catch (err) {
-      setError(errorMessage(err))
-    } finally {
-      setBusyAction(null)
-    }
-  }, [activeRevision, sessionId, startRun])
-
-  // Edit the plan directly (`screen_edit`), then run the new revision (`screen_run`), reusing the steps that did
-  // not change.
-  const handleSendEdit = useCallback(
-    async (instruction: string): Promise<void> => {
+  // Run the plan as the editor left it: a changed plan is saved as a new revision (`screen_edit`), which runs
+  // reusing the steps that did not change; an unchanged one that has not run runs as it is.
+  const handleRunDraft = useCallback(
+    async (draft: Draft, changed: boolean): Promise<void> => {
       if (!sessionId || !activeRevision) return
-      const cleaned = instruction.trim()
-      if (!cleaned) return
       setError(null)
-      setBusyAction('Changing the plan…')
       try {
+        if (!changed) {
+          setBusyAction('Starting the run')
+          await startRun(sessionId, activeRevision.revision_id)
+          return
+        }
+        setBusyAction('Checking the changed plan')
         const editRaw = await callSource(
           bridge,
           'screener-mcp/edit',
           {
             session_id: sessionId,
             parent_revision_id: activeRevision.revision_id,
-            instruction: cleaned,
+            draft_spec: draft,
             ...(runId ? { parent_run_id: runId } : {}),
           },
           { fresh: true },
         )
         const nextRev = parseRevisionRecord(editRaw)
-        if (!nextRev) throw new Error('Edit did not return a revision_id.')
+        if (!nextRev) throw new Error('The changed plan was not saved.')
         setRevisions((prev) => upsertById(prev, nextRev, (r) => r.revision_id))
-        setBusyAction('Starting the run…')
+        setBusyAction('Starting the run')
         await startRun(sessionId, nextRev.revision_id, { diffAgainstRunId: runId ?? null })
       } catch (err) {
         setError(errorMessage(err))
@@ -566,13 +548,13 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         setBusyAction(null)
       }
     },
-    [activeRevision, bridge, runId, sessionId, startRun],
+    [activeRevision, bridge, runId, sessionId, setBusyAction, startRun],
   )
 
   const handleCancelRun = useCallback(async (): Promise<void> => {
     if (!sessionId || !runId) return
     setError(null)
-    setBusyAction('Cancelling run…')
+    setBusyAction('Stopping the run')
     try {
       const raw = await callSource(
         bridge,
@@ -594,7 +576,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const handleRetryRun = useCallback(async (): Promise<void> => {
     if (!sessionId || !runId) return
     setError(null)
-    setBusyAction('Retrying failed items…')
+    setBusyAction('Retrying the companies that failed')
     try {
       const raw = await callSource(
         bridge,
@@ -674,14 +656,15 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     }
   }, [bridge, connReady, sessionId, runId, inspectStepId, page, sort, diffAgainstRunId, resultsNonce, setPage])
 
-  // A clock for running steps' time, ticking only while the run is active.
+  // A clock for live lines' time, ticking only while something is planning, running, or being done.
   const [now, setNow] = useState<number>(() => Date.now())
+  const ticking = runIsActive || workingTurnId !== null || busy !== null
   useEffect(() => {
-    if (!runIsActive) return
+    if (!ticking) return
     setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [runIsActive])
+  }, [ticking])
 
   // The step whose work is shown: the one picked, or while the run is active the one running (an agent read first).
   const shownStep = useMemo(() => {
@@ -732,6 +715,29 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       if (timer) clearInterval(timer)
     }
   }, [bridge, connReady, sessionId, runId, shownStepId, shownStepRunning, shownStepStatus])
+
+  // What the screen is doing, a line a step: the latest turn's planning while it is this run's (or found none),
+  // the run's steps once the run is the turn's, then what the panel itself is doing and any error.
+  const planTurn = turns.find((t) => t.turn_id === planTurnId) ?? null
+  const planTurnRun = followRef.current?.turnId === planTurnId ? (followRef.current?.run?.screenRunId ?? null) : null
+  const planRunId = planTurn?.screen_run_id ?? planTurnRun
+  const activityLines = useMemo((): ActivityLine[] => {
+    const lines: ActivityLine[] = []
+    const working = planTurnId !== null && workingTurnId === planTurnId
+    if (planTurnId && (planRunId === null || planRunId === runId)) {
+      const planning = planningLines(stepsByTurn[planTurnId] ?? [], working)
+      // A turn is live from the moment it is asked, before it reports its first step.
+      if (working && planning.length === 0) {
+        const since = planTurn?.created_at ?? null
+        planning.push({ key: 'starting', text: 'Starting the Guide', state: 'live', from: since, to: null, stepId: null, cost_usd: 0 })
+      }
+      lines.push(...planning)
+    }
+    if (runId && (!working || planRunId === runId)) lines.push(...funnelSteps.map(stepLine))
+    if (busy) lines.push({ key: 'busy', text: busy.text, state: 'live', from: busy.since, to: null, stepId: null, cost_usd: 0 })
+    if (error) lines.push({ key: 'error', text: error, state: 'error', from: null, to: null, stepId: null, cost_usd: 0 })
+    return lines
+  }, [busy, error, funnelSteps, planRunId, planTurn, planTurnId, runId, stepsByTurn, workingTurnId])
 
   // The table waits on a step's read only when it shows that step's rows.
   const stepRowsLoading = inspectStepId !== null && stepLoading
@@ -971,9 +977,9 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
           type="button"
           className={guideFolded ? 'sc-btn' : 'sc-btn sc-on'}
           onClick={() => setGuideFolded(!guideFolded)}
-          title={guideFolded ? 'Show Guide drawer' : 'Hide Guide drawer'}
+          title={guideFolded ? 'Show the plan' : 'Hide the plan'}
         >
-          {guideFolded ? 'Guide' : 'Hide guide'}
+          {guideFolded ? 'Plan' : 'Hide plan'}
         </button>
 
         <span className="sc-title" title={screenTitle}>
@@ -1030,17 +1036,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         )}
 
         <div className="sc-actions">
-          {activeRevision?.lifecycle_status === 'grounded' && !revisionHasRun && (
-            <button
-              type="button"
-              className="sc-btn sc-primary"
-              disabled={busyAction !== null || workingTurnId !== null}
-              onClick={() => void handleRun()}
-              title="Run this revision's plan"
-            >
-              Run
-            </button>
-          )}
           {runIsActive && (
             <button
               type="button"
@@ -1076,27 +1071,22 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
 
       <div className="sc-body">
         {!guideFolded && (
-          <GuidePane
-            skills={skills}
-            activeSkill={guideSkill}
-            onToggleSkill={setGuideSkill}
-            revision={activeRevision}
-            turns={turns}
-            stepsByTurn={stepsByTurn}
-            workingTurnId={workingTurnId}
-            busyAction={busyAction}
-            onSendGuide={(msg) => void handleSendGuide(msg)}
-            onSendEdit={(inst) => void handleSendEdit(inst)}
+          <PlanEditor
+            key={activeRevision?.revision_id ?? 'none'}
+            saved={draftOf(activeRevision)}
+            hasRun={revisionHasRun}
+            canRun={busy === null && workingTurnId === null && !runIsActive}
+            onRun={(draft, changed) => void handleRunDraft(draft, changed)}
           />
         )}
 
         <main className="sc-main">
-          <Funnel
-            steps={funnelSteps}
-            run={activeRun}
+          <ActivityLog
+            lines={activityLines}
             now={now}
             inspectStepId={inspectStepId}
             onInspectStep={(stepId) => setInspectStepId(stepId)}
+            spentUsd={activeRun ? activeRun.spent_usd : 0}
           />
           {shownStep && (
             <StepActivity step={shownStep} detail={stepDetail?.step_id === shownStep.step_id ? stepDetail : null} now={now} />
@@ -1131,9 +1121,9 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
             stale={(resultsLoading || stepRowsLoading) && displayedRows.length > 0}
             empty={
               !sessionId
-                ? 'Start a screen in the Guide pane or ask the assistant for companies to screen.'
-                : runIsActive
-                  ? 'The results come in here when the run finishes; the running step\'s work is above.'
+                ? 'Ask for a screen in this room\'s chat.'
+                : runIsActive || workingTurnId
+                  ? 'The companies come in here when the run finishes.'
                   : activeRevision && !revisionHasRun
                     ? 'This plan has not run yet.'
                     : 'No companies match this screen.'
@@ -1168,9 +1158,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
             </button>
             <span className="sc-status">
               {inspectStepId ? 'Step rows' : `Page ${page + 1} of ${totalPages}`}
-            </span>
-            <span className={error ? 'sc-error' : 'sc-status'} style={{ marginLeft: 'auto' }}>
-              {error ?? busyAction ?? (resultsLoading || stepRowsLoading ? 'Loading…' : '')}
             </span>
           </footer>
         </main>

@@ -17,25 +17,13 @@ function instanceState(instance: StepInstance): string {
   return instance.status
 }
 
-/** What a step is doing: its question or query, how long it has run, and for an agent step each company it reads. */
-export function StepActivity({ step, detail, now }: Props): ReactElement {
-  const elapsed = formatElapsed(step.started_at, step.finished_at, now)
-  const reading = detail?.instances.filter((i) => i.status === 'running').length ?? step.running
-  const head = [
-    step.label,
-    step.status === 'running' ? `running ${elapsed ?? ''}`.trim() : step.status,
-    step.type === 'agent' && step.total > 0 ? `${step.succeeded}/${step.total} done, ${reading} reading` : null,
-    step.status !== 'running' && elapsed ? `took ${elapsed}` : null,
-    step.cost_usd > 0 ? `$${step.cost_usd.toFixed(2)}` : null,
-  ]
-    .filter(Boolean)
-    .join(' · ')
-
+/** What a step was asked (its question or query) and, for an agent step, each company it reads. */
+export function StepActivity({ step, detail, now }: Props): ReactElement | null {
+  if (!detail || (!detail.description && detail.instances.length === 0)) return null
   return (
     <section className="sc-activity" aria-label={`${step.label} activity`}>
-      <div className="sc-activity-head">{head}</div>
-      {detail?.description && <p className="sc-activity-desc">{detail.description}</p>}
-      {detail && detail.instances.length > 0 && (
+      {detail.description && <p className="sc-activity-desc">{detail.description}</p>}
+      {detail.instances.length > 0 && (
         <ul className="sc-activity-list">
           {detail.instances.map((instance) => (
             <li key={instance.key} className={`sc-activity-item sc-activity-${instance.status}`}>

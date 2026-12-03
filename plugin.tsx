@@ -32,7 +32,7 @@ const StateSchema = z.object({
   openTicker: z.string().default(''),
   /** Focused loc:v1 citation locator inside the open Citation Pane; empty for none. */
   openLocator: z.string().default(''),
-  /** Whether the Guide drawer is collapsed. */
+  /** Whether the plan editor is collapsed. */
   guideFolded: z.boolean().default(false),
 })
 

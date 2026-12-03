@@ -13,6 +13,7 @@ How to drive this panel:
 - A Guide turn takes a minute or more, and the run it starts can take longer. While output.guide_status is 'working' (output.guide_step says what it is doing) or output.run_status is 'submitting', 'queued', or 'running', tell the user the screen is running in the panel and end your reply; do not read the panel again in a loop and do not set state.prompt again. A prompt set while the Guide works waits for its turn to end.
 - Read panels/<id>/output for live state: session_id, revision_id, version, lifecycle_status, title, run_id, run_status, matched_count, tickers, columns, steps, diff, reused_step_ids, activated_skills, inspect_step_id, open_ticker, last_reply, guide_status, guide_step, and error.
 - output.steps is the plan's steps in order, each with its id, label, live status (pending, running, succeeded, partial, failed, cancelled), row_count, and whether it was reused from the earlier run.
+- The user can also change the plan in the panel's plan editor and run it there; a run started there shows in output like any other.
 - Leave state.sessionId, state.revisionId, and state.runId alone unless switching explicitly to an existing revision or run in the session.
 - Inspect any step's rows in the table by setting state.inspectStepId to a step id from output.steps (set it back to null to return to final results), compare two runs by setting state.diffAgainstRunId to a prior run_id, sort via state.sort ({column, direction}), or page via state.page.
 
