@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-The `screener-mcp` plugin (`6.11.0`) for Jaspers Terminal, written against `@jaspers-ai/sdk` (`0.7.0`) with zero runtime dependencies. It connects to the Jaspers Screener BFF over Research Core at `https://screener-api.jsprai.com/mcp`.
+The `screener-mcp` plugin (`6.11.1`) for Jaspers Terminal, written against `@jaspers-ai/sdk` (`0.7.0`) with zero runtime dependencies. It connects to the Jaspers Screener BFF over Research Core at `https://screener-api.jsprai.com/mcp`.
 
 ## Commands
 
