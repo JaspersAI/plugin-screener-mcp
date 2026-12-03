@@ -286,27 +286,35 @@
 
 .sc-board {
   flex: 0 0 auto;
-  padding: 10px 12px 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--jaspers-border, #e5e5e5);
 }
 
 .sc-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
 .sc-card {
+  flex: 1 0 140px;
+  max-width: 280px;
   display: flex;
   flex-direction: column;
   gap: 3px;
   min-width: 0;
-  padding: 8px 10px 9px;
+  padding: 4px 7px 5px;
   border: 1px solid var(--jaspers-border, #e5e5e5);
   background: var(--jaspers-muted, #fafafa);
+  font-size: 12px;
 }
 
 .sc-card:has(.sc-card-button) {
@@ -319,7 +327,7 @@
   gap: 3px;
   width: 100%;
   min-width: 0;
-  padding: 8px 10px 9px;
+  padding: 4px 7px 5px;
   border: 0;
   background: none;
   color: inherit;
@@ -359,7 +367,7 @@
 }
 
 .sc-card-mark {
-  flex: 0 0 12px;
+  flex: 0 0 10px;
   font-weight: 700;
   text-align: center;
 }
@@ -376,8 +384,8 @@
 .sc-card-running .sc-card-mark::before {
   content: '';
   display: inline-block;
-  width: 9px;
-  height: 9px;
+  width: 7px;
+  height: 7px;
   background: var(--sc-active);
   animation: sc-pulse 1s ease-in-out infinite;
 }
@@ -402,25 +410,11 @@
   color: var(--jaspers-foreground, #171717);
 }
 
-.sc-card-facts {
-  padding-left: 18px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
 
-.sc-card-desc {
-  padding-left: 18px;
-  font-size: 12px;
-  color: var(--jaspers-muted-foreground, #737373);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 .sc-card-bar {
   display: flex;
-  height: 6px;
-  margin-top: 4px;
+  height: 3px;
   overflow: hidden;
   background: var(--jaspers-border, #e5e5e5);
 }
@@ -443,7 +437,7 @@
     var(--sc-active) 0 8px,
     color-mix(in srgb, var(--sc-active) 55%, transparent) 8px 16px
   );
-  background-size: 22.6px 22.6px;
+  background-size: 22.6px 100%;
   animation: sc-stripes 0.8s linear infinite;
 }
 
@@ -463,15 +457,9 @@
   }
 }
 
-.sc-board-foot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-top: 8px;
-}
 
 .sc-spend {
-  margin-left: auto;
+  flex: 0 0 auto;
   color: var(--jaspers-muted-foreground, #737373);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
