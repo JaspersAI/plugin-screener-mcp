@@ -1,6 +1,7 @@
 import { useState, type ReactElement } from 'react'
 import { StepFields } from './PlanEditor'
-import { isReusedOnly, sameSteps, shortId, stepId, stepOp, stepRefs, stepSummary, type Step } from './steps'
+import { SqlReader } from './SqlReader'
+import { isReusedOnly, sameSteps, shortId, stepId, stepOp, stepRefs, stepSummary, withParam, type Step } from './steps'
 
 interface Props {
   title: string | null
@@ -77,7 +78,7 @@ function FlowStep({
           <>
             {summary.detail &&
               (summary.detailIsCode ? (
-                <pre className="sc-flow-sql">{summary.detail}</pre>
+                <SqlReader sql={summary.detail} onChange={(sql) => onChange(withParam(step, 'sql', sql))} />
               ) : (
                 <p className="sc-flow-detail">{summary.detail}</p>
               ))}

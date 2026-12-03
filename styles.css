@@ -809,6 +809,96 @@
   white-space: pre-wrap;
 }
 
+/* A compute step's SQL in plain words, its values editable in place */
+
+.sc-sql {
+  position: relative;
+}
+
+.sc-sql-lines {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 12px;
+  margin: 0;
+  padding: 6px 48px 6px 8px;
+  border: 1px solid var(--jaspers-border, #e5e5e5);
+  background: var(--jaspers-background, #fff);
+  line-height: 1.6;
+}
+
+.sc-sql-line {
+  display: contents;
+}
+
+.sc-sql-line dt {
+  color: var(--jaspers-muted-foreground, #737373);
+  font-size: 12px;
+}
+
+.sc-sql-line dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.sc-sql-word {
+  color: var(--jaspers-muted-foreground, #737373);
+}
+
+.sc-sql-col,
+.sc-sql-step {
+  font-weight: 600;
+}
+
+.sc-sql-from {
+  margin-left: 2px;
+  color: var(--jaspers-muted-foreground, #737373);
+  font-family: var(--jaspers-font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  font-weight: 400;
+  vertical-align: sub;
+}
+
+.sc-sql-step {
+  padding: 0 5px;
+  border: 1px solid var(--jaspers-border, #e5e5e5);
+  font-family: var(--jaspers-font-mono, ui-monospace, monospace);
+  font-size: 12px;
+}
+
+.sc-sql-value {
+  min-width: 2ch;
+  padding: 0 4px;
+  border: 1px solid var(--sc-active);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-sql-dir {
+  padding: 0 6px;
+  border: 1px solid var(--sc-active);
+  background: transparent;
+  color: var(--sc-active);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sc-sql-toggle {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 0 5px;
+  border: 1px solid var(--jaspers-border, #e5e5e5);
+  background: var(--jaspers-muted, #fafafa);
+  color: var(--jaspers-muted-foreground, #737373);
+  font-family: var(--jaspers-font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  cursor: pointer;
+}
+
 .sc-flow-facts {
   display: flex;
   flex-wrap: wrap;

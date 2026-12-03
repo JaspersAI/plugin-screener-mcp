@@ -248,7 +248,7 @@ const OP_WHAT: Record<string, string> = {
 // Params a step's summary does not list: how steps connect, and what its detail already shows.
 const HIDDEN_PARAMS = new Set(['issuer_ids_from', 'sql', 'key_columns', 'query'])
 
-function compactNumber(value: number): string {
+export function compactNumber(value: number): string {
   const abs = Math.abs(value)
   for (const [size, suffix] of [
     [1e12, 'T'],
@@ -303,4 +303,10 @@ export function stepSummary(step: Step): StepSummary {
   }
   if (typeof params.sql === 'string') return { what, detail: params.sql, detailIsCode: true, facts }
   return { what, detail: null, detailIsCode: false, facts }
+}
+
+/** `step` with one of its params set. */
+export function withParam(step: Step, key: string, value: unknown): Step {
+  const params = isRecord(step.params) ? step.params : {}
+  return { ...step, params: { ...params, [key]: value } }
 }
