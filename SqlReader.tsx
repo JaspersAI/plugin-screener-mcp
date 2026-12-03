@@ -1,4 +1,5 @@
 import { useState, type ReactElement } from 'react'
+import { nameOf } from './steps'
 import { flipDirection, numberText, parseNumber, readSql, setNumber, setString, type SqlPart } from './sql'
 
 function ValueField({
@@ -34,7 +35,17 @@ function ValueField({
   )
 }
 
-function Part({ part, sql, onChange }: { part: SqlPart; sql: string; onChange: (sql: string) => void }): ReactElement {
+function Part({
+  part,
+  sql,
+  names,
+  onChange,
+}: {
+  part: SqlPart
+  sql: string
+  names: ReadonlyMap<string, string>
+  onChange: (sql: string) => void
+}): ReactElement {
   switch (part.kind) {
     case 'text':
       return <span className={part.muted ? 'sc-sql-word' : undefined}>{part.text}</span>
@@ -42,13 +53,13 @@ function Part({ part, sql, onChange }: { part: SqlPart; sql: string; onChange: (
       return (
         <span className="sc-sql-col" title={part.raw}>
           {part.name}
-          {part.from && <span className="sc-sql-from">{part.from}</span>}
+          {part.table && <span className="sc-sql-from">{nameOf(names, part.table)}</span>}
         </span>
       )
     case 'step':
       return (
         <span className="sc-sql-step" title={part.raw}>
-          {part.name}
+          {nameOf(names, part.raw)}
         </span>
       )
     case 'number':
@@ -88,7 +99,16 @@ function Part({ part, sql, onChange }: { part: SqlPart; sql: string; onChange: (
  * and ranking direction editable in place. The SQL itself is a click away, to edit as text; SQL this cannot sum up
  * is shown that way.
  */
-export function SqlReader({ sql, onChange }: { sql: string; onChange: (sql: string) => void }): ReactElement {
+export function SqlReader({
+  sql,
+  names = new Map(),
+  onChange,
+}: {
+  sql: string
+  /** What the panel calls each step it reads: step 1, step 2. */
+  names?: ReadonlyMap<string, string>
+  onChange: (sql: string) => void
+}): ReactElement {
   const [showSql, setShowSql] = useState(false)
   const lines = readSql(sql)
   const sqlBox = (
@@ -117,6 +137,7 @@ export function SqlReader({ sql, onChange }: { sql: string; onChange: (sql: stri
                     key={`${j}:${part.kind === 'number' || part.kind === 'string' ? `${part.start}:${part.value}` : ''}`}
                     part={part}
                     sql={sql}
+                    names={names}
                     onChange={onChange}
                   />
                 ))}

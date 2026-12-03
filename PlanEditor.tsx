@@ -4,11 +4,12 @@ import {
   CODE_OPS,
   isReusedOnly,
   moveStep,
+  nameOf,
   newStep,
   sameSteps,
-  shortId,
   stepId,
   stepOp,
+  stepNames,
   stepRefs,
   type Step,
 } from './steps'
@@ -151,18 +152,51 @@ function ParamField({
   )
 }
 
+/** A param naming another step, picked by the name the panel gives it: step 1, step 2. */
+function StepPicker({
+  name,
+  value,
+  names,
+  onChange,
+}: {
+  name: string
+  value: string
+  names: ReadonlyMap<string, string>
+  onChange: (id: string) => void
+}): ReactElement {
+  // One option a step: `names` holds each step under its id and again under its short id, the id first.
+  const options = new Map<string, string>()
+  for (const [id, called] of names) if (![...options.values()].includes(called)) options.set(id, called)
+  if (!options.has(value)) options.set(value, nameOf(names, value))
+  return (
+    <label className="sc-ed-param">
+      <span className="sc-ed-param-name">{name}</span>
+      <select className="sc-input" aria-label={name} value={value} onChange={(event) => onChange(event.target.value)}>
+        {[...options].map(([id, called]) => (
+          <option key={id} value={id}>
+            {called}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
 /** A step's fields to edit: an agent's instruction, output, model, and check, or a code step's params, or the whole
  * step as JSON. */
 export function StepFields({
   step,
   asJson,
+  names,
   onChange,
 }: {
   step: Step
   asJson: boolean
+  /** What the panel calls each step: step 1, step 2. */
+  names: ReadonlyMap<string, string>
   onChange: (step: Step) => void
 }): ReactElement {
-  const name = shortId(stepId(step))
+  const name = nameOf(names, stepId(step))
   const params = isRecord(step.params) ? step.params : {}
   const agent = isRecord(step.agent) ? step.agent : {}
   const setParam = (key: string, value: unknown): void => onChange({ ...step, params: { ...params, [key]: value } })
@@ -224,7 +258,9 @@ export function StepFields({
     <div className="sc-step-body">
       {Object.entries(params).map(([key, value]) =>
         key === 'sql' && typeof value === 'string' ? (
-          <SqlReader key={key} sql={value} onChange={(v) => setParam(key, v)} />
+          <SqlReader key={key} sql={value} names={names} onChange={(v) => setParam(key, v)} />
+        ) : key === 'issuer_ids_from' && typeof value === 'string' ? (
+          <StepPicker key={key} name={key} value={value} names={names} onChange={(v) => setParam(key, v)} />
         ) : (
           <ParamField key={key} name={key} value={value} onChange={(v) => setParam(key, v)} />
         ),
@@ -238,6 +274,7 @@ function StepBlock({
   step,
   index,
   count,
+  names,
   onChange,
   onMove,
   onRemove,
@@ -245,13 +282,14 @@ function StepBlock({
   step: Step
   index: number
   count: number
+  names: ReadonlyMap<string, string>
   onChange: (step: Step) => void
   onMove: (by: number) => void
   onRemove: () => void
 }): ReactElement {
   const [asJson, setAsJson] = useState(false)
   const id = stepId(step)
-  const name = shortId(id)
+  const name = `step ${index + 1}`
   const op = stepOp(step)
   const refs = stepRefs(step)
   const reused = isReusedOnly(step)
@@ -259,7 +297,6 @@ function StepBlock({
   return (
     <li className={`sc-step sc-step-${op === 'agent' ? 'agent' : 'code'}`}>
       <div className="sc-step-head">
-        <span className="sc-step-n">{index + 1}</span>
         <span className="sc-step-id" title={id}>
           {name}
         </span>
@@ -298,8 +335,8 @@ function StepBlock({
           </button>
         </span>
       </div>
-      {refs.length > 0 && <div className="sc-step-refs">reads {refs.map(shortId).join(', ')}</div>}
-      <StepFields step={step} asJson={asJson} onChange={onChange} />
+      {refs.length > 0 && <div className="sc-step-refs">reads {refs.map((ref) => nameOf(names, ref)).join(', ')}</div>}
+      <StepFields step={step} asJson={asJson} names={names} onChange={onChange} />
     </li>
   )
 }
@@ -310,6 +347,7 @@ export function PlanEditor({ saved, hasRun, canRun, onRun }: Props): ReactElemen
   const [undos, setUndos] = useState(0)
   const [addOp, setAddOp] = useState<string>('compute')
   const changed = !sameSteps(steps, saved)
+  const names = stepNames(steps)
 
   return (
     <aside className="sc-editor" aria-label="Plan">
@@ -320,6 +358,7 @@ export function PlanEditor({ saved, hasRun, canRun, onRun }: Props): ReactElemen
           <ol className="sc-steps">
             {steps.map((step, idx) => (
               <StepBlock
+                names={names}
                 key={`${idx}:${stepId(step)}`}
                 step={step}
                 index={idx}

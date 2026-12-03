@@ -11,7 +11,7 @@ import {
 import { EvidencePane, type ResolvedLocatorState } from './Evidence'
 import { WorkCards, type CardLine, type WorkCard } from './WorkCards'
 import { RunBoard, type PlanCard } from './RunBoard'
-import { draftForRun, draftOf, planForRun, planOf, planPublishText, type Step } from './steps'
+import { draftForRun, draftOf, nameOf, planForRun, planOf, planPublishText, stepNames, type Step } from './steps'
 import { PlanEditor } from './PlanEditor'
 import { PlanReview } from './PlanReview'
 import { StepActivity } from './StepActivity'
@@ -148,9 +148,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const [openLocator, setOpenLocator] = usePanelState<string>(panel, 'openLocator', initial.openLocator ?? '')
   const [editorOpen, setEditorOpen] = usePanelState<boolean>(panel, 'planShown', initial.planShown ?? false)
 
-  const connections = useData('connections') as
-    | Record<string, { status?: string; error?: string | null }>
-    | undefined
+  const connections = useData('connections') as Record<string, { status?: string; error?: string | null }> | undefined
   const conn = connections?.[CONNECTION_ID]
   const connStatus = conn?.status ?? null
   const connBlocked =
@@ -211,9 +209,8 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
 
   const writeState = useCallback(
     async (patch: Partial<State>): Promise<void> => {
-      const current = (await bridge.get(
-        `workspaces/${ref.workspaceId}/panels/${ref.id}/state`,
-      )) as Partial<State> | undefined
+      const current = (await bridge.get(`workspaces/${ref.workspaceId}/panels/${ref.id}/state`)) as
+        Partial<State> | undefined
       await bridge.setState(ref, [], { ...current, ...patch })
     },
     [bridge, ref],
@@ -298,11 +295,15 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
 
   const runIsActive = isActiveRunStatus(activeRun?.status)
 
-  // The plan's steps, each as the run has reported it so far.
-  const funnelSteps = useMemo(
-    () => mergeStepProgress(planSteps(activeRevision), progress && progress.runId === runId ? progress.steps : []),
-    [activeRevision, progress, runId],
-  )
+  const savedSteps = useMemo(() => planOf(activeRevision, revisions), [activeRevision, revisions])
+
+  // The plan's steps, each as the run has reported it so far, named as the plan view names them: step 1, step 2.
+  const funnelSteps = useMemo(() => {
+    const names = stepNames(savedSteps)
+    return mergeStepProgress(planSteps(activeRevision), progress && progress.runId === runId ? progress.steps : []).map(
+      (step) => ({ ...step, label: stepLabel(step, nameOf(names, step.step_id)) }),
+    )
+  }, [activeRevision, progress, runId, savedSteps])
 
   // Read the panel's run's status (`screen_run_status`): its steps' progress, the run, and its revision. Reads asked
   // for while one is out become one read after it, so a burst of events costs one or two reads.
@@ -451,7 +452,10 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
           setRunActivity((prev) => {
             const next = { ...prev }
             for (const [runOf, items] of activity) {
-              next[runOf] = foldRunActivity(next[runOf] ?? emptyRunActivity(runOf), items.filter((i) => i !== null))
+              next[runOf] = foldRunActivity(
+                next[runOf] ?? emptyRunActivity(runOf),
+                items.filter((i) => i !== null),
+              )
             }
             return next
           })
@@ -535,8 +539,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     },
     [bridge, showRun],
   )
-
-  const savedSteps = useMemo(() => planOf(activeRevision, revisions), [activeRevision, revisions])
 
   // Run the steps as the editor left them: changed steps are saved as a new revision (`screen_edit`) whose custom
   // plan names the steps that did not change by the ids they ran with, so the run reuses them; unchanged steps that
@@ -752,7 +754,10 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const planning = planTurnId !== null && workingTurnId === planTurnId
   const planShown = planTurnId !== null && (planRunId === null || planRunId === runId)
   const planNotes = useMemo(
-    () => (planTurnId ? (stepsByTurn[planTurnId] ?? []).filter((step) => step.kind !== 'thinking' && step.kind !== 'reply') : []),
+    () =>
+      planTurnId
+        ? (stepsByTurn[planTurnId] ?? []).filter((step) => step.kind !== 'thinking' && step.kind !== 'reply')
+        : [],
     [planTurnId, stepsByTurn],
   )
   const planCard = useMemo((): PlanCard | null => {
@@ -762,9 +767,19 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     const from = planTurn?.created_at ?? planNotes[0]?.at ?? null
     if (planning) return { state: 'live', text: latest?.text ?? 'Starting the Guide', from, to: null }
     if (planTurn?.status === 'failed') {
-      return { state: 'error', text: planTurn.error ?? 'The Guide stopped before it finished.', from, to: planTurn.finished_at }
+      return {
+        state: 'error',
+        text: planTurn.error ?? 'The Guide stopped before it finished.',
+        from,
+        to: planTurn.finished_at,
+      }
     }
-    return { state: 'done', text: latest?.text ?? 'Planned', from, to: planRunId ? (latest?.at ?? null) : (planTurn?.finished_at ?? null) }
+    return {
+      state: 'done',
+      text: latest?.text ?? 'Planned',
+      from,
+      to: planRunId ? (latest?.at ?? null) : (planTurn?.finished_at ?? null),
+    }
   }, [busy, planRunId, planShown, planNotes, planTurn, planning])
 
   // The run's steps show once the run is the one the panel's turn started (or no turn is planning).
@@ -786,7 +801,12 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         result: null,
         from: planCard.from,
         to: planCard.to,
-        lines: planNotes.map((n) => ({ key: `g${n.seq}`, at: n.at, text: n.text, tone: n.kind === 'error' ? 'error' : 'plan' })),
+        lines: planNotes.map((n) => ({
+          key: `g${n.seq}`,
+          at: n.at,
+          text: n.text,
+          tone: n.kind === 'error' ? 'error' : 'plan',
+        })),
         progress: null,
       })
     }
@@ -795,7 +815,8 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     for (const worker of Object.values(activity?.workers ?? {})) {
       reporting.add(worker.step_id)
       const stepStatus = statusOf.get(worker.step_id)
-      const ended = worker.done !== null || (stepStatus !== undefined && stepStatus !== 'running' && stepStatus !== 'pending')
+      const ended =
+        worker.done !== null || (stepStatus !== undefined && stepStatus !== 'running' && stepStatus !== 'pending')
       const failed = worker.done?.status === 'failed' || worker.done?.status === 'error'
       const label = stepLabelOf.get(worker.step_id) ?? worker.step_id
       cards.push({
@@ -807,19 +828,17 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         result: workerResult(worker),
         from: worker.lines[0]?.at ?? null,
         to: worker.lines.at(-1)?.at ?? null,
-        lines: streamLines(worker.lines).map(
-          (a): CardLine => ({
-            key: `a${a.seq}`,
-            at: a.at,
-            text: a.text ?? '',
-            tone:
-              a.kind === 'tool_error'
-                ? 'error'
-                : a.kind === 'done' || a.kind === 'thought' || a.kind === 'stage' || a.kind === 'thinking'
-                  ? a.kind
-                  : 'tool',
-          }),
-        ),
+        lines: streamLines(worker.lines).map((a): CardLine => ({
+          key: `a${a.seq}`,
+          at: a.at,
+          text: a.text ?? '',
+          tone:
+            a.kind === 'tool_error'
+              ? 'error'
+              : a.kind === 'done' || a.kind === 'thought' || a.kind === 'stage' || a.kind === 'thinking'
+                ? a.kind
+                : 'tool',
+        })),
         progress: activity?.work[worker.step_id] ?? null,
       })
     }
@@ -852,9 +871,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const openRow = useMemo(() => {
     if (!openTicker) return null
     const upper = openTicker.toUpperCase()
-    return (
-      displayedRows.find((r) => typeof r.ticker === 'string' && r.ticker.trim().toUpperCase() === upper) ?? null
-    )
+    return displayedRows.find((r) => typeof r.ticker === 'string' && r.ticker.trim().toUpperCase() === upper) ?? null
   }, [displayedRows, openTicker])
 
   const openRowLocators = useMemo(() => {
@@ -1196,18 +1213,22 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
 
         <main className="sc-main">
           {!planWaiting && (
-          <RunBoard
-            plan={planCard}
-            steps={boardSteps}
-            work={activity?.work ?? {}}
-            now={now}
-            inspectStepId={inspectStepId}
-            onInspectStep={(stepId) => setInspectStepId(stepId)}
-            spentUsd={activeRun ? activeRun.spent_usd : 0}
-          />
+            <RunBoard
+              plan={planCard}
+              steps={boardSteps}
+              work={activity?.work ?? {}}
+              now={now}
+              inspectStepId={inspectStepId}
+              onInspectStep={(stepId) => setInspectStepId(stepId)}
+              spentUsd={activeRun ? activeRun.spent_usd : 0}
+            />
           )}
           {inspectStepId && shownStep && (
-            <StepActivity step={shownStep} detail={stepDetail?.step_id === shownStep.step_id ? stepDetail : null} now={now} />
+            <StepActivity
+              step={shownStep}
+              detail={stepDetail?.step_id === shownStep.step_id ? stepDetail : null}
+              now={now}
+            />
           )}
           {error && <div className="sc-banner-error">{error}</div>}
           {showLive && <WorkCards cards={workCards} now={now} />}
@@ -1242,33 +1263,33 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
           )}
 
           {!showLive && !planWaiting && (
-          <Table
-            rows={displayedRows}
-            columns={displayedColumns}
-            sort={sort}
-            sortable={!inspectStepId}
-            onSort={handleSort}
-            loading={(resultsLoading || stepRowsLoading) && displayedRows.length === 0}
-            stale={(resultsLoading || stepRowsLoading) && displayedRows.length > 0}
-            empty={
-              !sessionId
-                ? 'Ask for a screen in this room\'s chat.'
-                : runIsActive || workingTurnId
-                  ? 'The companies come in here when the run finishes.'
-                  : activeRevision && !revisionHasRun
-                    ? 'This plan has not run yet.'
-                    : 'No companies match this screen.'
-            }
-            diff={inspectStepId ? null : (resultsPayload?.diff ?? null)}
-            openTicker={openTicker}
-            onOpenTicker={(ticker) => {
-              if (ticker === openTicker) {
-                void writeState({ openTicker: '', openLocator: '' })
-              } else {
-                void writeState({ openTicker: ticker, openLocator: '' })
+            <Table
+              rows={displayedRows}
+              columns={displayedColumns}
+              sort={sort}
+              sortable={!inspectStepId}
+              onSort={handleSort}
+              loading={(resultsLoading || stepRowsLoading) && displayedRows.length === 0}
+              stale={(resultsLoading || stepRowsLoading) && displayedRows.length > 0}
+              empty={
+                !sessionId
+                  ? "Ask for a screen in this room's chat."
+                  : runIsActive || workingTurnId
+                    ? 'The companies come in here when the run finishes.'
+                    : activeRevision && !revisionHasRun
+                      ? 'This plan has not run yet.'
+                      : 'No companies match this screen.'
               }
-            }}
-          />
+              diff={inspectStepId ? null : (resultsPayload?.diff ?? null)}
+              openTicker={openTicker}
+              onOpenTicker={(ticker) => {
+                if (ticker === openTicker) {
+                  void writeState({ openTicker: '', openLocator: '' })
+                } else {
+                  void writeState({ openTicker: ticker, openLocator: '' })
+                }
+              }}
+            />
           )}
 
           <footer className="sc-bar sc-foot">
@@ -1288,9 +1309,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
             >
               Next
             </button>
-            <span className="sc-status">
-              {inspectStepId ? 'Step rows' : `Page ${page + 1} of ${totalPages}`}
-            </span>
+            <span className="sc-status">{inspectStepId ? 'Step rows' : `Page ${page + 1} of ${totalPages}`}</span>
           </footer>
         </main>
 

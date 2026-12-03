@@ -3,11 +3,13 @@ import { describe, it } from 'node:test'
 import {
   draftForRun,
   moveStep,
+  nameOf,
   newStep,
   planForRun,
   planOf,
   planPublishText,
   shortId,
+  stepNames,
   stepRefs,
   stepSummary,
   type Step,
@@ -87,6 +89,13 @@ describe('a plan as its Core steps', () => {
       [TOP, 'qal_9a9b9c9d'],
     )
     assert.deepEqual(planOf(edited, [])[0], { id: TOP })
+  })
+
+  it('fills a custom plan’s steps named only by id from the revisions that wrote them out', () => {
+    const first = revision(ran)
+    const custom = revision([], { title: 'x', custom_plan: { summary: 's', steps: [{ id: U }, { id: SEM }] } })
+    assert.deepEqual(planOf(custom, [first, custom]), [ran[0], ran[1]])
+    assert.deepEqual(planOf(custom, []), [{ id: U }, { id: SEM }])
   })
 
   it('is a custom plan’s own steps when the draft has one', () => {
@@ -230,5 +239,14 @@ describe('a step as a person reads it', () => {
       ['min', '2B'],
       ['concepts', 'public_float'],
     ])
+  })
+})
+
+describe('naming steps', () => {
+  it('calls each step by its place in the plan, by id or short id', () => {
+    const names = stepNames(ran)
+    assert.equal(nameOf(names, U), 'step 1')
+    assert.equal(nameOf(names, 'sem_top'), 'step 3')
+    assert.equal(nameOf(names, 'pivoted'), 'pivoted')
   })
 })

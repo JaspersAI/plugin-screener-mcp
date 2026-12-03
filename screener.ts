@@ -465,7 +465,8 @@ export function followTurn(follow: TurnFollow, events: readonly SessionEvent[]):
       next = {
         ...next,
         ended: event.kind === 'turn_completed' ? 'completed' : 'failed',
-        error: event.kind === 'turn_failed' ? (str(event.payload.error) ?? 'The Guide stopped before it finished.') : null,
+        error:
+          event.kind === 'turn_failed' ? (str(event.payload.error) ?? 'The Guide stopped before it finished.') : null,
       }
       continue
     }
@@ -499,7 +500,8 @@ export function eventsTouchRun(events: readonly SessionEvent[], screenRunId: str
   if (!screenRunId) return false
   return events.some(
     (event) =>
-      (event.kind.startsWith('core_') || isRunLifecycleEvent(event.kind)) && event.payload.screen_run_id === screenRunId,
+      (event.kind.startsWith('core_') || isRunLifecycleEvent(event.kind)) &&
+      event.payload.screen_run_id === screenRunId,
   )
 }
 
@@ -661,7 +663,8 @@ function inferStepStatus(
   if (norm === 'partial') return 'partial'
   if (norm === 'pending' || norm === 'queued' || norm === 'ready') return 'pending'
   if (counts.running > 0) return 'running'
-  if (counts.total > 0 && counts.succeeded === counts.total && counts.failed === 0 && counts.cancelled === 0) return 'succeeded'
+  if (counts.total > 0 && counts.succeeded === counts.total && counts.failed === 0 && counts.cancelled === 0)
+    return 'succeeded'
   if (counts.failed > 0 && counts.succeeded > 0) return 'partial'
   if (counts.failed > 0) return 'failed'
   if (counts.cancelled > 0 && counts.pending === 0) return 'cancelled'
@@ -749,7 +752,8 @@ export function parseStepDetailPayload(raw: Record<string, unknown>): StepDetail
   }
   const order = (i: StepInstance): number => (i.status === 'running' ? 0 : i.finished_at ? 1 : 2)
   instances.sort(
-    (a, b) => order(a) - order(b) || (b.finished_at ?? b.started_at ?? '').localeCompare(a.finished_at ?? a.started_at ?? ''),
+    (a, b) =>
+      order(a) - order(b) || (b.finished_at ?? b.started_at ?? '').localeCompare(a.finished_at ?? a.started_at ?? ''),
   )
   return {
     run_id: str(raw.run_id),
@@ -834,8 +838,9 @@ function quoted(value: unknown): string {
 const TOOL_SENTENCES: Record<string, (args: Record<string, unknown>) => string> = {
   search_chunks: (a) => `Searching filings for${quoted(a.query)}`,
   list_filings: () => 'Listing its filings',
-  list_sections: () => 'Listing a filing\'s sections',
-  get_section: (a) => `Reading ${str(a.section) ?? str(a.section_id) ?? 'a section'}${str(a.accession_no) ? ` of ${str(a.accession_no)}` : ''}`,
+  list_sections: () => "Listing a filing's sections",
+  get_section: (a) =>
+    `Reading ${str(a.section) ?? str(a.section_id) ?? 'a section'}${str(a.accession_no) ? ` of ${str(a.accession_no)}` : ''}`,
   search_concepts: (a) => `Looking up${quoted(a.query)} in the XBRL facts`,
   get_statement_tree: () => 'Reading its financial statements',
   get_facts: () => 'Reading reported figures',
@@ -892,7 +897,10 @@ export function coreActivity(event: SessionEvent, screenRunId: string | null): C
     item: str(a.item) ?? '',
     kind: str(a.kind) ?? '',
     text: activitySentence(a),
-    work: str(a.kind) === 'progress' && done !== null && total !== null ? { phase: str(a.phase) ?? 'working', done, total } : null,
+    work:
+      str(a.kind) === 'progress' && done !== null && total !== null
+        ? { phase: str(a.phase) ?? 'working', done, total }
+        : null,
     status: str(a.status),
   }
 }
@@ -1080,7 +1088,8 @@ export function columnLabel(col: string): string {
 }
 
 const PCT_POINT_COL_RE = /(?:_pct$|^pct_|pct_of_class|insider_pct|inst_pct|ownership_pct)/i
-const NON_USD_SUFFIX_RE = /(?:_pct|_ratio|_margin|_growth|_cagr|_count|_holders|_buyers|_txns|_shares|_multiple|_yield|_date|_days|_years)$/i
+const NON_USD_SUFFIX_RE =
+  /(?:_pct|_ratio|_margin|_growth|_cagr|_count|_holders|_buyers|_txns|_shares|_multiple|_yield|_date|_days|_years)$/i
 const USD_COL_RE =
   /(?:_usd$|^(?:revenue|total_revenue|net_revenue|sales|public_float|market_value|market_cap|enterprise_value|cash|total_cash|debt|total_debt|net_debt|ebitda|ebit|operating_income|net_income|gross_profit|free_cash_flow|operating_cash_flow|capex|assets|total_assets|liabilities|stockholders_equity|equity))/i
 const MARGIN_OR_GROWTH_RE = /(?:margin|roe|roa|roic|growth|cagr|yield)/i
@@ -1157,7 +1166,12 @@ export function cellSign(col: string, value: unknown): 'up' | 'down' | null {
 }
 
 export function isNumericColumn(col: string, rows: readonly RowData[]): boolean {
-  if (PCT_POINT_COL_RE.test(col) || USD_COL_RE.test(col) || MARGIN_OR_GROWTH_RE.test(col) || RATIO_OR_MULTIPLE_RE.test(col)) {
+  if (
+    PCT_POINT_COL_RE.test(col) ||
+    USD_COL_RE.test(col) ||
+    MARGIN_OR_GROWTH_RE.test(col) ||
+    RATIO_OR_MULTIPLE_RE.test(col)
+  ) {
     return true
   }
   for (const row of rows) {
@@ -1233,10 +1247,14 @@ function dedupeLocators(entries: readonly RowLocator[]): RowLocator[] {
 // Step ids end in the first 8 hex digits of the step's content hash; a planner-named step keeps its name before it.
 const STEP_HASH_SUFFIX_RE = /_[0-9a-f]{8}$/
 
-/** A step as Research Core runs it: its id without the hash, and its op (`agent` for an agent step). */
-export function stepLabel(step: { step_id: string; op?: string | null; type?: string | null } | string): string {
+/** A step as Research Core runs it: its name (step 3, or its id without the hash), and its op (`agent` for an agent step). */
+export function stepLabel(
+  step: { step_id: string; op?: string | null; type?: string | null } | string,
+  /** What the panel calls the step (step 3), when it knows the plan; else its id without the hash. */
+  called?: string,
+): string {
   const stepId = typeof step === 'string' ? step : step.step_id
-  const name = stepId.replace(STEP_HASH_SUFFIX_RE, '') || stepId
+  const name = called ?? (stepId.replace(STEP_HASH_SUFFIX_RE, '') || stepId)
   const op = typeof step === 'string' ? null : (step.op ?? (step.type === 'agent' ? 'agent' : null))
   return op && op !== name ? `${name} · ${op}` : name
 }
@@ -1266,10 +1284,12 @@ export function citationPublishText(
   for (const entry of citations) {
     const citation = 'citation' in entry ? entry.citation : entry
     const col = 'column' in entry && entry.column ? entry.column : null
-    const metaParts = [citation.form_type, citation.filed_date, citation.title].filter(
-      (part): part is string => Boolean(part && part.trim()),
+    const metaParts = [citation.form_type, citation.filed_date, citation.title].filter((part): part is string =>
+      Boolean(part && part.trim()),
     )
-    const heading = col ? `${columnLabel(col)} — ${metaParts.join(' · ') || citation.locator}` : metaParts.join(' · ') || citation.locator
+    const heading = col
+      ? `${columnLabel(col)} — ${metaParts.join(' · ') || citation.locator}`
+      : metaParts.join(' · ') || citation.locator
     lines.push('', `## ${heading}`)
     if (citation.quote) {
       lines.push(`"${citation.quote}" [^${citation.locator}]`)
@@ -1330,7 +1350,11 @@ export function fitOutput(output: Output): Output {
     fitted = { ...fitted, steps: fitted.steps.slice(0, -1) }
   }
 
-  while (fitted.diff && (fitted.diff.added_tickers.length > 0 || fitted.diff.removed_tickers.length > 0) && byteLength(JSON.stringify(fitted)) > OUTPUT_MAX_BYTES) {
+  while (
+    fitted.diff &&
+    (fitted.diff.added_tickers.length > 0 || fitted.diff.removed_tickers.length > 0) &&
+    byteLength(JSON.stringify(fitted)) > OUTPUT_MAX_BYTES
+  ) {
     fitted = {
       ...fitted,
       diff: {
@@ -1434,9 +1458,7 @@ function num(value: unknown): number | null {
 
 function strArray(value: unknown): string[] {
   if (!Array.isArray(value)) return []
-  return value
-    .map((item) => (typeof item === 'string' ? item.trim() : ''))
-    .filter((item) => item.length > 0)
+  return value.map((item) => (typeof item === 'string' ? item.trim() : '')).filter((item) => item.length > 0)
 }
 
 export function byteLength(text: string): number {

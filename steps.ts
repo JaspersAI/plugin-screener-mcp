@@ -76,20 +76,29 @@ function compiledSteps(revision: RevisionPlan): Step[] {
   return Array.isArray(steps) ? steps.filter(isRecord) : []
 }
 
+function customSteps(revision: RevisionPlan): Step[] {
+  const draft = draftOf(revision)
+  const custom = draft && isRecord(draft.custom_plan) ? draft.custom_plan.steps : null
+  return Array.isArray(custom) ? custom.filter(isRecord) : []
+}
+
 /**
- * Every step a revision runs, in order. A custom plan is its own steps. A compiled plan that reuses an earlier run's
- * steps names them only by id: their definitions come from the revision that ran them, and a step none of `known`
- * has stays as its id alone.
+ * Every step a revision runs, in order. A custom plan is its own steps; a compiled plan is its compiled steps, after
+ * the earlier steps they read. A step an earlier run finished is named only by its id, in either: its definition
+ * comes from the revision that wrote it out, and a step none of `known` has stays as its id alone.
  */
 export function planOf(revision: RevisionPlan | null, known: readonly RevisionPlan[] = []): Step[] {
   if (!revision) return []
-  const draft = draftOf(revision)
-  const custom = draft && isRecord(draft.custom_plan) ? draft.custom_plan.steps : null
-  if (Array.isArray(custom) && custom.length > 0) return custom.filter(isRecord)
+  const byId = new Map<string, Step>()
+  for (const other of known) {
+    for (const step of [...customSteps(other), ...compiledSteps(other)]) {
+      if (!isReusedOnly(step)) byId.set(stepId(step), step)
+    }
+  }
+  const custom = customSteps(revision)
+  if (custom.length > 0) return custom.map((step) => (isReusedOnly(step) ? (byId.get(stepId(step)) ?? step) : step))
 
   const steps = compiledSteps(revision)
-  const byId = new Map<string, Step>()
-  for (const other of known) for (const step of compiledSteps(other)) byId.set(stepId(step), step)
   const have = new Set(steps.map(stepId))
   const earlier: Step[] = []
   const take = (id: string): void => {
@@ -101,6 +110,26 @@ export function planOf(revision: RevisionPlan | null, known: readonly RevisionPl
   }
   for (const step of steps) for (const ref of stepRefs(step)) take(ref)
   return [...earlier, ...steps]
+}
+
+/**
+ * What the panel calls each step: "step N", by its place in the plan, keyed by its id and its short id (the SQL of a
+ * custom plan names steps by short id). Ids stay what they are, since a run reuses a step by its id.
+ */
+export function stepNames(steps: readonly Step[]): Map<string, string> {
+  const names = new Map<string, string>()
+  steps.forEach((step, i) => {
+    const id = stepId(step)
+    if (!id) return
+    names.set(id, `step ${i + 1}`)
+    if (!names.has(shortId(id))) names.set(shortId(id), `step ${i + 1}`)
+  })
+  return names
+}
+
+/** A step's name from `names`, else its short id. */
+export function nameOf(names: ReadonlyMap<string, string>, id: string): string {
+  return names.get(id) ?? names.get(shortId(id)) ?? shortId(id)
 }
 
 function canonical(value: unknown): unknown {
@@ -224,7 +253,7 @@ export function planPublishText(revisionId: string | null, steps: readonly Step[
   if (steps.length === 0) return null
   return [
     `Screener plan${revisionId ? ` (revision ${revisionId})` : ''}: the steps Research Core runs, in order, as JSON.`,
-    'A step named only by its id ran in an earlier run and is reused as it ran.',
+    'The panel calls them step 1, step 2, … in this order. A step named only by its id ran in an earlier run and is reused as it ran.',
     '',
     JSON.stringify(steps, null, 2),
   ].join('\n')

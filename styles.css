@@ -196,12 +196,8 @@
 }
 
 .sc-step-id {
-  flex: 0 1 auto;
-  min-width: 0;
-  font-family: var(--jaspers-font-mono, ui-monospace, monospace);
+  flex: 0 0 auto;
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

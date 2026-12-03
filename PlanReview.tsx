@@ -1,7 +1,18 @@
 import { useState, type ReactElement } from 'react'
 import { StepFields } from './PlanEditor'
 import { SqlReader } from './SqlReader'
-import { isReusedOnly, sameSteps, shortId, stepId, stepOp, stepRefs, stepSummary, withParam, type Step } from './steps'
+import {
+  isReusedOnly,
+  nameOf,
+  sameSteps,
+  stepId,
+  stepNames,
+  stepOp,
+  stepRefs,
+  stepSummary,
+  withParam,
+  type Step,
+} from './steps'
 
 interface Props {
   title: string | null
@@ -18,11 +29,13 @@ interface Props {
 function FlowStep({
   step,
   index,
+  names,
   onChange,
   onRemove,
 }: {
   step: Step
   index: number
+  names: ReadonlyMap<string, string>
   onChange: (step: Step) => void
   onRemove: () => void
 }): ReactElement {
@@ -32,20 +45,17 @@ function FlowStep({
   const op = stepOp(step)
   const summary = stepSummary(step)
   const refs = stepRefs(step)
-  const name = shortId(stepId(step))
+  const name = `step ${index + 1}`
 
   return (
     <li className={`sc-flow-step${op === 'agent' ? ' sc-flow-agent' : ''}${reused ? ' sc-flow-reused' : ''}`}>
-      <span className="sc-flow-n" aria-hidden="true">
+      <span className="sc-flow-n" aria-hidden="true" title={stepId(step)}>
         {index + 1}
       </span>
       <div className="sc-flow-card">
         <div className="sc-flow-head">
           <span className="sc-flow-what">{summary.what}</span>
           <span className="sc-step-op">{reused ? 'ran earlier' : op}</span>
-          <span className="sc-flow-id" title={stepId(step)}>
-            {name}
-          </span>
           {!reused && (
             <span className="sc-flow-tools">
               {editing && (
@@ -73,12 +83,16 @@ function FlowStep({
           )}
         </div>
         {editing ? (
-          <StepFields step={step} asJson={asJson} onChange={onChange} />
+          <StepFields step={step} asJson={asJson} names={names} onChange={onChange} />
         ) : (
           <>
             {summary.detail &&
               (summary.detailIsCode ? (
-                <SqlReader sql={summary.detail} onChange={(sql) => onChange(withParam(step, 'sql', sql))} />
+                <SqlReader
+                  sql={summary.detail}
+                  names={names}
+                  onChange={(sql) => onChange(withParam(step, 'sql', sql))}
+                />
               ) : (
                 <p className="sc-flow-detail">{summary.detail}</p>
               ))}
@@ -86,7 +100,7 @@ function FlowStep({
               <div className="sc-flow-facts">
                 {refs.length > 0 && (
                   <span className="sc-fact">
-                    <span className="sc-fact-name">from</span> {refs.map(shortId).join(', ')}
+                    <span className="sc-fact-name">from</span> {refs.map((ref) => nameOf(names, ref)).join(', ')}
                   </span>
                 )}
                 {summary.facts.map(([key, value]) => (
@@ -108,6 +122,7 @@ export function PlanReview({ title, guideText, saved, canRun, onRun }: Props): R
   const [steps, setSteps] = useState<Step[]>(saved)
   const [undos, setUndos] = useState(0)
   const changed = !sameSteps(steps, saved)
+  const names = stepNames(steps)
 
   return (
     <section className="sc-review" aria-label="The plan, waiting to run">
@@ -123,6 +138,7 @@ export function PlanReview({ title, guideText, saved, canRun, onRun }: Props): R
               key={`${idx}:${stepId(step)}`}
               step={step}
               index={idx}
+              names={names}
               onChange={(next) => setSteps(steps.map((s, i) => (i === idx ? next : s)))}
               onRemove={() => setSteps(steps.filter((_, i) => i !== idx))}
             />

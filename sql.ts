@@ -131,7 +131,7 @@ function clausesOf(tokens: readonly Token[]): Clause[] | null {
 export type SqlPart =
   | { kind: 'text'; text: string; muted?: boolean }
   /** A column: its name in words, and the step it comes from. */
-  | { kind: 'column'; name: string; from: string | null; raw: string }
+  | { kind: 'column'; name: string; from: string | null; table: string | null; raw: string }
   /** An earlier step the SQL reads. */
   | { kind: 'step'; name: string; raw: string }
   | { kind: 'number'; value: number; start: number; end: number }
@@ -221,10 +221,11 @@ function unquote(name: string): string {
 function columnPart(raw: string): SqlPart {
   const pieces = raw.split('.')
   const last = unquote(pieces[pieces.length - 1]!)
-  const from = pieces.length > 1 ? shortId(unquote(pieces.slice(0, -1).join('.'))) : null
+  const table = pieces.length > 1 ? unquote(pieces.slice(0, -1).join('.')) : null
+  const from = table === null ? null : shortId(table)
   if (last === '*') return { kind: 'text', text: from ? `everything from ${from}` : 'everything' }
   const name = columnWords(last)
-  return { kind: 'column', name, from, raw }
+  return { kind: 'column', name, from, table, raw }
 }
 
 function lastName(raw: string): string {
@@ -406,7 +407,7 @@ function stepsRead(tokens: readonly Token[], ctes: ReadonlySet<string>): SqlPart
     if (ctes.has(name.toLowerCase()) || seen.has(name)) return
     seen.add(name)
     if (steps.length > 0) steps.push({ kind: 'text', text: ' ' })
-    steps.push({ kind: 'step', name: shortId(name), raw: next.text })
+    steps.push({ kind: 'step', name: shortId(name), raw: name })
   })
   return steps
 }
