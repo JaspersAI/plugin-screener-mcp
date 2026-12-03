@@ -1,608 +1,753 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { describe, it } from 'node:test'
 import {
-  cellText,
-  commonPrefix,
-  DEFAULT_COLUMNS,
-  DEFAULT_SORT,
-  doingText,
-  echoOf,
-  elapsedText,
-  evidenceText,
-  fieldLabel,
-  filterText,
-  finished,
+  formatElapsed,
+  byteLength,
+  cellSign,
+  citationPublishText,
+  eventsTouchRun,
+  columnLabel,
+  extractRowLocators,
   fitOutput,
-  followArgs,
-  fromDraft,
-  funnelRows,
-  funnelStates,
-  gatheredText,
-  groupFields,
-  inSync,
-  mergeRun,
-  needsStart,
-  OUTPUT_BYTES,
-  overLimit,
-  parseValue,
-  passedTickers,
-  progressText,
-  publishedFilters,
-  readFields,
-  readingAt,
-  readRun,
-  readRunText,
-  readScreen,
-  readStart,
-  readTickers,
-  REMOVED_NAMES,
-  removedText,
-  screenArgs,
-  shownColumns,
-  signOf,
-  slug,
-  stageOf,
+  followTurn,
+  activitySentence,
+  coreActivity,
+  emptyRunActivity,
+  foldRunActivity,
+  streamLines,
+  workerDoing,
+  workerResult,
+  shortLine,
+  stepBar,
+  guideStep,
+  latestGuideLine,
+  newTurnFollow,
+  formatCell,
+  inferColumns,
+  isActiveRunStatus,
+  isNumericColumn,
+  isTerminalRunStatus,
+  mergeStepProgress,
+  OUTPUT_MAX_BYTES,
+  parseCitationPassage,
+  parseGuideResponse,
+  parsePlanSteps,
+  parseResultsPayload,
+  parseRunResult,
+  parseRunStatusPayload,
+  parseSessionEvents,
+  parseSessionSnapshot,
+  parseStepDetailPayload,
+  planSteps,
+  stepLabel,
   summarize,
-  toDraft,
-  valueText,
-  verdictTickers,
-  verificationMark,
-  type Field,
-  type Filter,
   type Output,
+  type PlanStepInfo,
+  type RevisionRecord,
+  type SessionEvent,
 } from './screener.ts'
-import { INSTRUCTIONS } from './instructions.ts'
 
-// The plugin's pure half: what goes to the server and what its answers hold, what a cell and a chip
-// say, how a typed value is read, and the text the model is given. Everything here runs without
-// React, the SDK, or a connection.
+describe('parseRunResult and typed payload decoders', () => {
+  it('merges meta and rows for dataset results and parses JSON for text results', () => {
+    const fromDataset = parseRunResult(
+      { kind: 'dataset', datasetId: 'ds_1', rowCount: 2, meta: { screen_run_id: 'run_1', total_rows: 2 } },
+      [
+        { issuer_id: 101, ticker: 'MSFT', revenue: 245e9 },
+        { issuer_id: 102, ticker: 'NVDA', revenue: 130e9 },
+      ],
+    )
+    assert.equal(fromDataset.screen_run_id, 'run_1')
+    assert.equal(Array.isArray(fromDataset.rows), true)
+    assert.equal((fromDataset.rows as unknown[]).length, 2)
 
-const GUIDE = [
-  { field: 'revenue', group: 'Latest fiscal year', kind: 'number', unit: 'usd', ops: ['gt', 'gte', 'lt', 'lte', 'eq', 'ne', 'between', 'in', 'is_null', 'not_null'], sortable: true, description: 'Revenue, USD' },
-  { field: 'gross_margin', group: 'Ratios and growth', kind: 'number', unit: 'fraction', ops: ['gt', 'gte', 'lt', 'lte', 'between'], sortable: true, description: 'Gross profit / revenue, fraction' },
-  { field: 'fiscal_year', group: 'Latest fiscal year', kind: 'number', unit: 'year', ops: ['eq', 'gte'], sortable: true, description: 'Fiscal year' },
-  { field: 'debt_to_equity', group: 'Ratios and growth', kind: 'number', unit: 'number', ops: ['lt'], sortable: true, description: 'Total debt / equity' },
-  { field: 'sic_description', group: 'Identity', kind: 'text', unit: null, ops: ['eq', 'ne', 'in', 'contains', 'is_null', 'not_null'], sortable: true, description: 'SEC industry' },
-  { field: 'fiscal_period_end', group: 'Latest fiscal year', kind: 'date', unit: null, ops: ['gte', 'between'], sortable: true, description: 'Period end' },
-  { field: 'exchanges', group: 'Identity', kind: 'list', unit: null, ops: ['in', 'is_null', 'not_null'], sortable: false, description: 'Exchange of each ticker' },
-]
-const FIELDS = readFields(GUIDE)
-const field = (name: string): Field => FIELDS.find((f) => f.field === name)!
+    const fromText = parseRunResult({
+      kind: 'text',
+      text: JSON.stringify({
+        session_id: 'ses_1',
+        reply: 'Drafted screen.',
+        activated_skills: ['ownership-and-insiders'],
+        created_revision_id: 'rev_1',
+        screen_run_id: 'run_1',
+      }),
+    })
+    const guide = parseGuideResponse(fromText)
+    assert.equal(guide.session_id, 'ses_1')
+    assert.equal(guide.reply, 'Drafted screen.')
+    assert.deepEqual(guide.activated_skills, ['ownership-and-insiders'])
+    assert.equal(guide.created_revision_id, 'rev_1')
+    assert.equal(guide.screen_run_id, 'run_1')
 
-test('the guide\'s rows are the fields, read leniently, and grouped in the guide\'s order', () => {
-  assert.equal(FIELDS.length, 7)
-  assert.deepEqual(field('revenue'), { ...GUIDE[0], ops: GUIDE[0]!.ops } as Field)
-  // A row with no field is dropped; a number with no unit is a plain number; an op we do not know is left out.
-  const loose = readFields([{ nothing: 1 }, { field: 'roe' }, { field: 'x', kind: 'list', ops: ['in', 'near'] }])
-  assert.deepEqual(loose.map((f) => [f.field, f.kind, f.unit, f.ops, f.sortable]), [
-    ['roe', 'number', 'number', [], true],
-    ['x', 'list', null, ['in'], false],
-  ])
-  assert.deepEqual(readFields(undefined), [])
-  assert.deepEqual(groupFields(FIELDS).map(([group, members]) => [group, members.length]), [
-    ['Latest fiscal year', 3],
-    ['Ratios and growth', 2],
-    ['Identity', 2],
-  ])
+    assert.deepEqual(parseRunResult({ kind: 'text', text: 'not json' }), {})
+  })
+
+  it('decodes session snapshot, run status, results with diff, step detail, and citations', () => {
+    const snapshot = parseSessionSnapshot({
+      session: { session_id: 'ses_1', title: 'Tech Moat', latest_revision_id: 'rev_2' },
+      revisions: [
+        {
+          revision_id: 'rev_2',
+          session_id: 'ses_1',
+          version: 2,
+          lifecycle_status: 'completed',
+          compiled_plan: { steps: [{ id: 'qal_9999cccc', type: 'agent', depends_on: ['flt_2222bbbb'] }] },
+        },
+      ],
+      runs: [
+        {
+          screen_run_id: 'run_2',
+          session_id: 'ses_1',
+          revision_id: 'rev_2',
+          status: 'succeeded',
+          matched_count: 18,
+          matched_tickers: ['MSFT', 'NVDA'],
+          spent_usd: 0,
+        },
+      ],
+      turns: [
+        {
+          turn_id: 'trn_1',
+          session_id: 'ses_1',
+          role: 'assistant',
+          status: 'completed',
+          message: 'Found 18 companies.',
+          activated_skills: ['quality-compounders'],
+          metadata: { user_message: 'Find tech compounders', created_revision_id: 'rev_2', screen_run_id: 'run_2' },
+        },
+      ],
+      last_event_seq: 9,
+    })
+    assert.equal(snapshot.session?.session_id, 'ses_1')
+    assert.equal(snapshot.revisions[0]?.version, 2)
+    assert.deepEqual(snapshot.revisions[0]?.reused_step_ids, [])
+    assert.deepEqual(snapshot.revisions[0]?.compiled_plan?.steps, [
+      { id: 'qal_9999cccc', type: 'agent', depends_on: ['flt_2222bbbb'] },
+    ])
+    assert.equal(snapshot.runs[0]?.matched_count, 18)
+    assert.equal(snapshot.turns[0]?.user_message, 'Find tech compounders')
+    assert.equal(snapshot.turns[0]?.screen_run_id, 'run_2')
+    assert.equal(snapshot.last_event_seq, 9)
+
+    const statusPayload = parseRunStatusPayload({
+      screen_run_id: 'run_2',
+      run: { screen_run_id: 'run_2', session_id: 'ses_1', revision_id: 'rev_2', status: 'running', spent_usd: 0.42 },
+      reused_step_ids: ['u_1111aaaa'],
+      steps: [
+        {
+          step: { id: 'u_1111aaaa', type: 'code', op: 'resolve_universe' },
+          progress: { step_id: 'u_1111aaaa', total: 1, succeeded: 1, failed: 0, running: 0, pending: 0, ready: 0, cancelled: 0, blocked: 0, row_count: 520, cost_usd: 0 },
+        },
+        {
+          step: { id: 'qal_9999cccc', type: 'agent' },
+          progress: { step_id: 'qal_9999cccc', total: 18, succeeded: 6, failed: 0, running: 4, pending: 8, ready: 0, cancelled: 0, blocked: 0, row_count: 6, cost_usd: 0.42 },
+        },
+      ],
+    })
+    assert.equal(statusPayload.steps.length, 2)
+    assert.equal(statusPayload.steps[0]!.status, 'succeeded')
+    assert.equal(statusPayload.steps[0]!.label, 'u · resolve_universe')
+    assert.equal(statusPayload.steps[0]!.reused, true)
+    assert.equal(statusPayload.steps[1]!.status, 'running')
+    assert.equal(statusPayload.steps[1]!.reused, false)
+    assert.equal(isActiveRunStatus(statusPayload.run?.status), true)
+    assert.equal(isTerminalRunStatus(statusPayload.run?.status), false)
+
+    const results = parseResultsPayload({
+      screen_run_id: 'run_2',
+      total_rows: 120,
+      offset: 0,
+      limit: 100,
+      rows: [{ issuer_id: 1, ticker: 'MSFT', legal_name: 'Microsoft Corp', revenue: 245e9 }],
+      diff: { against_run_id: 'run_1', added_tickers: ['AVGO'], removed_tickers: ['ORCL'], retained_count: 2 },
+    })
+    assert.equal(results.total_rows, 120)
+    assert.deepEqual(results.diff?.added_tickers, ['AVGO'])
+    assert.deepEqual(results.diff?.removed_tickers, ['ORCL'])
+
+    const detail = parseStepDetailPayload({
+      run_id: 'core_1',
+      step_id: 'flt_2222bbbb',
+      row_count: 18,
+      rows: [{ issuer_id: 1, ticker: 'MSFT' }],
+    })
+    assert.equal(detail.step_id, 'flt_2222bbbb')
+    assert.equal(detail.row_count, 18)
+
+    const citation = parseCitationPassage({
+      locator: 'loc:v1:sec:v1:0000789019-25-000010:1:2:100-200',
+      kind: 'filing',
+      form_type: '10-K',
+      filed_date: '2025-07-30',
+      title: 'Item 7. MD&A',
+      company: 'Microsoft Corp',
+      source_url: 'https://www.sec.gov/Archives/edgar/data/789019/000078901925000010/msft-10k.htm',
+      before: 'Cloud segment results. ',
+      text: 'Intelligent Cloud revenue increased 21% year-over-year.',
+      after: ' Driven primarily by Azure.',
+    })
+    assert.equal(citation.form_type, '10-K')
+    assert.equal(citation.quote, 'Intelligent Cloud revenue increased 21% year-over-year.')
+    assert.equal(citation.before, 'Cloud segment results. ')
+    assert.equal(citation.source_url?.startsWith('https://'), true)
+  })
 })
 
-test('a field\'s name reads as a label', () => {
-  assert.equal(fieldLabel('revenue_growth_yoy'), 'Revenue growth YoY')
-  assert.equal(fieldLabel('roe'), 'ROE')
-  assert.equal(fieldLabel('inst_own_pct'), 'Inst. own %')
-  assert.equal(fieldLabel('sic_description'), 'SIC description')
-  assert.equal(fieldLabel('insider_net_buy_value_6m'), 'Insider net buy value 6m')
-  assert.equal(fieldLabel('revenue_cagr_3y'), 'Revenue CAGR 3Y')
+describe('inferColumns, columnLabel, and formatCell', () => {
+  it('excludes internal/identity fields and hides empty sector while keeping informative sector', () => {
+    const withoutSector = inferColumns([
+      { issuer_id: 1, ticker: 'MSFT', legal_name: 'Microsoft', sic: '7372', fye: '0630', sector: '', revenue: 245e9, _locators: '{}' },
+    ])
+    assert.deepEqual(withoutSector, ['revenue'])
+
+    const withSector = inferColumns([
+      {
+        issuer_id: 1,
+        ticker: 'MSFT',
+        legal_name: 'Microsoft',
+        sic: '7372',
+        sector: 'technology',
+        revenue: 245e9,
+        insider_ownership_pct: 1.4,
+        has_moat: true,
+        _locators: '{"revenue":["loc:v1:fact:1"]}',
+      },
+    ])
+    assert.deepEqual(withSector, ['sector', 'revenue', 'insider_ownership_pct', 'has_moat'])
+  })
+
+  it('formats column labels with financial acronyms', () => {
+    assert.equal(columnLabel('public_float_usd'), 'Public float USD')
+    assert.equal(columnLabel('insider_ownership_pct'), 'Insider ownership %')
+    assert.equal(columnLabel('revenue_growth_yoy'), 'Revenue growth YoY')
+    assert.equal(columnLabel('stake_13dg_ownership_pct'), 'Stake 13D/G ownership %')
+    assert.equal(columnLabel('operating_margin'), 'Operating margin')
+  })
+
+  it('formats USD, percentage points, ratio/margin fractions, booleans, and nulls', () => {
+    assert.equal(formatCell('revenue', 1_250_000_000), '$1.25B')
+    assert.equal(formatCell('public_float_usd', 420_000_000), '$420M')
+    assert.equal(formatCell('free_cash_flow', 12_400), '$12.4K')
+    assert.equal(formatCell('ebitda', 2_500_000_000_000), '$2.50T')
+    assert.equal(formatCell('net_income', -45_600_000), '-$45.6M')
+
+    assert.equal(formatCell('insider_ownership_pct', 25), '25.0%')
+    assert.equal(formatCell('institutional_ownership_pct', 74.26), '74.3%')
+    assert.equal(formatCell('pct_of_class', 8.5), '8.5%')
+
+    assert.equal(formatCell('operating_margin', 0.214), '21.4%')
+    assert.equal(formatCell('roe', 0.312), '31.2%')
+    assert.equal(formatCell('revenue_growth_yoy', -0.052), '-5.2%')
+    assert.equal(formatCell('debt_to_equity_ratio', 1.453), '1.45x')
+
+    assert.equal(formatCell('has_recurring_revenue', true), 'Yes')
+    assert.equal(formatCell('has_recurring_revenue', false), 'No')
+    assert.equal(cellSign('has_recurring_revenue', true), 'up')
+    assert.equal(cellSign('has_recurring_revenue', false), 'down')
+    assert.equal(cellSign('revenue_growth_yoy', 0.15), 'up')
+    assert.equal(cellSign('revenue_growth_yoy', -0.04), 'down')
+
+    assert.equal(formatCell('revenue', null), '—')
+    assert.equal(formatCell('revenue', undefined), '—')
+    assert.equal(formatCell('moat_summary', '   '), '—')
+
+    assert.equal(isNumericColumn('revenue', []), true)
+    assert.equal(isNumericColumn('moat_summary', [{ moat_summary: 'Cloud lock-in' }]), false)
+  })
 })
 
-test('the table draws the fields filtered on, the sort, then the columns asked for, each once and never the company\'s own', () => {
-  const filters: Filter[] = [{ field: 'gross_margin', op: 'gte', value: 0.5 }, { field: 'sic_description', op: 'contains', value: 'software' }]
-  assert.deepEqual(shownColumns(filters, DEFAULT_SORT, ['revenue', 'roe', 'gross_margin', 'name']), ['gross_margin', 'revenue', 'roe'])
+describe('extractRowLocators', () => {
+  it('parses both JSON string and object _locators and deduplicates loc:v1 entries', () => {
+    const fromJsonString = extractRowLocators({
+      ticker: 'MSFT',
+      _locators: JSON.stringify({
+        revenue: ['loc:v1:fact:101', 'loc:v1:fact:101'],
+        insider_ownership_pct: ['loc:v1:insider:0001:1', 'loc:v1:fact:101'],
+        bad: ['not-a-locator'],
+      }),
+    })
+    assert.deepEqual(fromJsonString, [
+      { column: 'revenue', locator: 'loc:v1:fact:101' },
+      { column: 'insider_ownership_pct', locator: 'loc:v1:insider:0001:1' },
+    ])
+
+    const fromObject = extractRowLocators({
+      ticker: 'NVDA',
+      _locators: {
+        moat_summary: ['loc:v1:sec:v1:0001045810-25-000011:1:4:10-80'],
+        call_quote: 'loc:v1:call:call_42:turn:17',
+      },
+    })
+    assert.deepEqual(fromObject, [
+      { column: 'moat_summary', locator: 'loc:v1:sec:v1:0001045810-25-000011:1:4:10-80' },
+      { column: 'call_quote', locator: 'loc:v1:call:call_42:turn:17' },
+    ])
+
+    assert.deepEqual(extractRowLocators({ ticker: 'AAPL' }), [])
+  })
 })
 
-test('a new screener shows market_cap and price in its default columns, and its instructions describe market data, valuation and technicals', () => {
-  assert.ok(DEFAULT_COLUMNS.includes('market_cap'))
-  assert.ok(DEFAULT_COLUMNS.includes('price'))
-  const cols = shownColumns([], DEFAULT_SORT, DEFAULT_COLUMNS)
-  assert.ok(cols.includes('market_cap'))
-  assert.ok(cols.includes('price'))
-  assert.doesNotMatch(INSTRUCTIONS, /no market data|no price, market cap/i)
-  assert.match(INSTRUCTIONS, /market_cap/)
-  assert.match(INSTRUCTIONS, /price_to_earnings/)
-  assert.match(INSTRUCTIONS, /technicals/)
-  assert.match(INSTRUCTIONS, /price_date/)
+describe('stepLabel and reuse detection', () => {
+  it('names a step as Core runs it: its id without the hash, and its op', () => {
+    assert.equal(stepLabel('sem_top_a1b2c3d4'), 'sem_top')
+    assert.equal(stepLabel({ step_id: 'sem_top_a1b2c3d4', op: 'compute' }), 'sem_top · compute')
+    assert.equal(stepLabel({ step_id: 'qal_a1b2c3d4', type: 'agent' }), 'qal · agent')
+    assert.equal(stepLabel({ step_id: 'compute', op: 'compute' }), 'compute')
+  })
+
+  it('marks reused steps from reused_step_ids', () => {
+    const steps = parsePlanSteps(
+      [
+        { step: { id: 'u_1234', type: 'code', op: 'resolve_universe' }, progress: { total: 1, succeeded: 1, row_count: 100 } },
+        { step: { id: 'flt_5678', type: 'code', op: 'compute' }, progress: { total: 1, succeeded: 1, row_count: 12 } },
+      ],
+      ['u_1234'],
+    )
+    assert.equal(steps[0]!.reused, true)
+    assert.equal(steps[1]!.reused, false)
+  })
 })
 
-test('cellText formats by unit, and a missing value is a dash', () => {
-  assert.equal(cellText(2.5e9, field('revenue')), '$2.50B')
-  assert.equal(cellText(12_300_000, field('revenue')), '$12.3M')
-  assert.equal(cellText(-4_500, field('revenue')), '-$5K')
-  assert.equal(cellText(6.13, { kind: 'number', unit: 'usd' }), '$6.13')
-  assert.equal(cellText(null, field('revenue')), '—')
-  assert.equal(cellText(0.153, field('gross_margin')), '15.3%')
-  assert.equal(cellText(-0.08, field('gross_margin')), '-8.0%')
-  assert.equal(cellText(2025, field('fiscal_year')), '2025')
-  assert.equal(cellText(1.234, field('debt_to_equity')), '1.23')
-  assert.equal(cellText(15_204_137_000, { kind: 'number', unit: 'number' }), '15.20B')
-  assert.equal(cellText(4312, { kind: 'number', unit: 'number' }), '4,312')
-  assert.equal(cellText(['NYSE', 'Nasdaq'], field('exchanges')), 'NYSE Nasdaq')
-  assert.equal(cellText([], field('exchanges')), '—')
-  assert.equal(cellText('2025-09-27', field('fiscal_period_end')), '2025-09-27')
-  // A field the guide did not describe still shows its value.
-  assert.equal(cellText(0.5, undefined), '0.50')
+describe('citationPublishText, fitOutput, and summarize', () => {
+  it('formats citation publish text with [^locator] markers', () => {
+    const text = citationPublishText('MSFT', 'Microsoft Corp', [
+      {
+        column: 'moat_summary',
+        citation: {
+          locator: 'loc:v1:sec:v1:acc1:1:2:10-50',
+          kind: 'filing',
+          title: 'Item 1. Business',
+          form_type: '10-K',
+          filed_date: '2025-07-30',
+          company: 'Microsoft Corp',
+          source_url: 'https://www.sec.gov/example',
+          before: '',
+          quote: 'Azure enterprise commitments grew 21%.',
+          after: '',
+        },
+      },
+    ])
+    assert.match(text, /^Screener citations for MSFT \(Microsoft Corp\)/)
+    assert.match(text, /"Azure enterprise commitments grew 21%\." \[\^loc:v1:sec:v1:acc1:1:2:10-50\]/)
+    assert.match(text, /Source: https:\/\/www\.sec\.gov\/example/)
+  })
+
+  it('guarantees fitOutput always stays at or below 4,096 UTF-8 bytes', () => {
+    const huge: Output = {
+      session_id: 'ses_1234567890',
+      revision_id: 'rev_1234567890',
+      version: 3,
+      lifecycle_status: 'completed',
+      title: 'Oversized Screen Output',
+      run_id: 'run_1234567890',
+      run_status: 'succeeded',
+      matched_count: 800,
+      tickers: Array.from({ length: 800 }, (_, i) => `T${String(i).padStart(4, '0')}`),
+      columns: ['revenue', 'operating_margin', 'insider_ownership_pct', 'moat_summary'],
+      steps: Array.from({ length: 40 }, (_, i) => ({
+        id: `flt_${String(i).padStart(8, '0')}`,
+        op: 'compute',
+        label: 'flt · compute',
+        status: 'succeeded' as const,
+        row_count: 100 - i,
+        reused: i < 10,
+      })),
+      diff: {
+        against_run_id: 'run_prev',
+        added_tickers: Array.from({ length: 200 }, (_, i) => `ADD${i}`),
+        removed_tickers: Array.from({ length: 200 }, (_, i) => `REM${i}`),
+        retained_count: 50,
+      },
+      reused_step_ids: ['u_12345678'],
+      activated_skills: ['ownership-and-insiders'],
+      inspect_step_id: null,
+      open_ticker: 'MSFT',
+      last_reply: 'A very long explanation '.repeat(250),
+      guide_status: 'working',
+      guide_step: 'Weighing insider purchases against float. '.repeat(40),
+      error: null,
+    }
+    assert.ok(byteLength(JSON.stringify(huge)) > OUTPUT_MAX_BYTES)
+    const fitted = fitOutput(huge)
+    assert.ok(byteLength(JSON.stringify(fitted)) <= OUTPUT_MAX_BYTES)
+  })
+
+  it('produces concise summaries for empty and active screens', () => {
+    assert.equal(summarize({}, {}), 'Screener · ready for a prompt')
+    const line = summarize(
+      { openTicker: 'MSFT' },
+      {
+        title: 'Tech Compounders',
+        version: 2,
+        run_status: 'running',
+        matched_count: 24,
+        steps: [
+          { id: 'u_1', op: 'resolve_universe', label: 'u · resolve_universe', status: 'succeeded', row_count: 500, reused: true },
+          { id: 'qf_2', op: 'query_facts', label: 'qf · query_facts', status: 'succeeded', row_count: 80, reused: true },
+          { id: 'qal_3', op: 'agent', label: 'qal · agent', status: 'running', row_count: null, reused: false },
+        ],
+        reused_step_ids: ['u_1', 'qf_2'],
+        open_ticker: 'MSFT',
+      },
+    )
+    assert.match(line, /Screener: "Tech Compounders" \(v2\)/)
+    assert.match(line, /run running/)
+    assert.match(line, /24 matches/)
+    assert.match(line, /2\/3 steps done/)
+    assert.match(line, /2 reused steps/)
+    assert.match(line, /citations open for MSFT/)
+  })
 })
 
-test('growth and returns carry a sign, nothing else does', () => {
-  assert.equal(signOf('revenue_growth_yoy', 0.2), 'up')
-  assert.equal(signOf('roe', -0.1), 'down')
-  assert.equal(signOf('inst_shares_change_pct', 0), null)
-  assert.equal(signOf('gross_margin', -0.1), null)
-  assert.equal(signOf('roe', null), null)
+describe('following a Guide turn by its session events', () => {
+  const ev = (seq: number, kind: string, payload: Record<string, unknown> = {}): SessionEvent => ({ seq, kind, payload })
+
+  it('parses screen_events and orders by seq, skipping malformed entries', () => {
+    const events = parseSessionEvents({
+      events: [
+        { seq: 3, event_kind: 'turn_completed', payload: { turn_id: 't1' } },
+        { seq: 1, event_kind: 'turn_started', payload: { turn_id: 't1' } },
+        { event_kind: 'no_seq' },
+        'junk',
+      ],
+    })
+    assert.deepEqual(
+      events.map((e) => [e.seq, e.kind]),
+      [
+        [1, 'turn_started'],
+        [3, 'turn_completed'],
+      ],
+    )
+  })
+
+  it('describes what the Guide did, and says nothing for events a person does not read', () => {
+    assert.equal(guideStep(ev(1, 'guide_thought', { text: 'Pharma first' }))?.text, 'Pharma first')
+    assert.equal(guideStep(ev(2, 'skill_activated', { skill_id: 'insider-cluster' }))?.text, 'Using the insider-cluster skill')
+    assert.equal(
+      guideStep(ev(3, 'tool_called', { tool: 'plan_and_run', args: { instruction: 'Mid-cap pharma' } }))?.text,
+      'Planning the screen',
+    )
+    assert.equal(guideStep(ev(4, 'tool_called', { tool: 'load_guide_skill', args: { skill_id: 'x' } })), null)
+    assert.equal(guideStep(ev(5, 'plan_note', { text: 'Checking the plan with Research Core' }))?.text, 'Checking the plan with Research Core')
+    assert.equal(guideStep(ev(6, 'guide_tool_error', { tool: 'plan_and_run', error: 'timeout' }))?.kind, 'error')
+    assert.deepEqual(guideStep({ ...ev(7, 'assistant_delta', { text: 'Done' }), at: '2026-12-02T10:00:00Z' }), {
+      seq: 7,
+      kind: 'reply',
+      text: 'Done',
+      at: '2026-12-02T10:00:00Z',
+    })
+    assert.equal(guideStep(ev(8, 'session_created')), null)
+    // The run's own steps say what they do: its start and end are not the Guide's lines.
+    assert.equal(guideStep(ev(9, 'run_started', { screen_run_id: 'run_1' })), null)
+    assert.equal(guideStep(ev(10, 'core_step_succeeded', { data: { payload: { step_id: 'u_1', row_count: 1 } } })), null)
+  })
+
+  it('counts steps from the turn\'s own start, across pages, and ends on its own completion', () => {
+    let follow = newTurnFollow('t2')
+    follow = followTurn(follow, [
+      ev(1, 'turn_started', { turn_id: 't1' }),
+      ev(2, 'tool_called', { tool: 'plan_and_run', turn_id: 't1' }),
+      ev(3, 'turn_completed', { turn_id: 't1' }),
+      ev(4, 'turn_started', { turn_id: 't2' }),
+      ev(5, 'guide_thinking', { turn_id: 't2' }),
+    ])
+    assert.equal(follow.started, true)
+    assert.equal(follow.ended, null)
+    assert.deepEqual(follow.steps.map((s) => s.kind), ['thinking'])
+    assert.equal(latestGuideLine(follow.steps), 'Thinking')
+
+    follow = followTurn(follow, [
+      ev(5, 'guide_thinking', { turn_id: 't2' }), // a repeat of a page already read is passed over
+      ev(6, 'guide_thought', { text: 'Ground pharma by SIC.', turn_id: 't2' }),
+      ev(7, 'run_started', { screen_run_id: 'run_7', revision_id: 'rev_7' }),
+      ev(8, 'guide_thinking', { turn_id: 't2' }),
+      ev(9, 'turn_completed', { turn_id: 't2' }),
+      ev(10, 'tool_called', { tool: 'plan_and_run', turn_id: 't3' }),
+    ])
+    assert.equal(follow.ended, 'completed')
+    assert.equal(follow.cursor, 9)
+    assert.deepEqual(follow.run, { screenRunId: 'run_7', revisionId: 'rev_7' })
+    assert.deepEqual(
+      follow.steps.map((s) => s.text),
+      ['Thinking', 'Ground pharma by SIC.', 'Thinking'],
+    )
+    assert.equal(latestGuideLine(follow.steps), 'Ground pharma by SIC.')
+  })
+
+  it('follows a turn from a cursor read before it began, and leaves an earlier run alone', () => {
+    const follow = followTurn(newTurnFollow('t5', 40), [
+      ev(39, 'run_started', { screen_run_id: 'run_old' }),
+      ev(41, 'turn_started', { turn_id: 't5' }),
+      ev(42, 'run_started', { screen_run_id: 'run_new', revision_id: 'rev_new' }),
+    ])
+    assert.equal(follow.cursor, 42)
+    assert.deepEqual(follow.run, { screenRunId: 'run_new', revisionId: 'rev_new' })
+  })
+
+  it('tells which events say something new of the panel\'s run', () => {
+    const events = [
+      ev(1, 'core_step_started', { screen_run_id: 'run_a' }),
+      ev(2, 'guide_thought', { screen_run_id: 'run_b' }),
+    ]
+    assert.equal(eventsTouchRun(events, 'run_a'), true)
+    assert.equal(eventsTouchRun(events, 'run_b'), false)
+    assert.equal(eventsTouchRun([ev(3, 'run_completed', { screen_run_id: 'run_b' })], 'run_b'), true)
+    assert.equal(eventsTouchRun(events, null), false)
+  })
+
+  it('ends a turn that failed, even one lost before it recorded its start', () => {
+    const follow = followTurn(newTurnFollow('t9'), [
+      ev(1, 'turn_failed', { turn_id: 't9', error: 'The Guide stopped before it finished.' }),
+    ])
+    assert.equal(follow.ended, 'failed')
+    assert.equal(follow.error, 'The Guide stopped before it finished.')
+  })
+
+  it('names a working Guide in the summary', () => {
+    assert.equal(
+      summarize({}, { guide_status: 'working', guide_step: 'Planning and running the screen' }),
+      'Screener · Guide working: Planning and running the screen',
+    )
+  })
 })
 
-test('a typed value is read into raw units by the field\'s unit', () => {
-  assert.equal(parseValue('500M', field('revenue')), 5e8)
-  assert.equal(parseValue('$2.5b', field('revenue')), 2.5e9)
-  assert.equal(parseValue('-$5M', field('revenue')), -5e6)
-  assert.equal(parseValue('1,204', field('revenue')), 1204)
-  assert.equal(parseValue('6.13', field('revenue')), 6.13)
-  assert.equal(parseValue('20', field('gross_margin')), 0.2)
-  assert.equal(parseValue('15.3%', field('gross_margin')), 0.153)
-  assert.equal(parseValue('-8', field('gross_margin')), -0.08)
-  assert.equal(parseValue('2025', field('fiscal_year')), 2025)
-  assert.equal(parseValue('0.5', field('debt_to_equity')), 0.5)
-  assert.equal(parseValue(' software ', field('sic_description')), 'software')
-  assert.equal(parseValue('2025-06-30', field('fiscal_period_end')), '2025-06-30')
-  // What cannot be read is null, never a guess: a scale on a percentage, a percent sign on dollars, words, a loose date.
-  for (const [text, name] of [['20M', 'gross_margin'], ['20%', 'revenue'], ['lots', 'revenue'], ['', 'revenue'], ['25', 'fiscal_year'], ['June 2025', 'fiscal_period_end']] as const) {
-    assert.equal(parseValue(text, field(name)), null, `${text} on ${name}`)
+describe('the plan\'s steps and their progress', () => {
+  const revision = (plan: Record<string, unknown> | null, reused: string[] = []): RevisionRecord => ({
+    revision_id: 'rev_1',
+    session_id: 'ses_1',
+    version: 1,
+    parent_revision_id: null,
+    lifecycle_status: 'grounded',
+    draft_spec: null,
+    grounded_spec: null,
+    compiled_plan: plan,
+    reused_step_ids: reused,
+    created_at: null,
+    updated_at: null,
+  })
+  const plan = {
+    steps: [
+      { id: 'universe_a1b2c3d4', type: 'code', op: 'resolve_universe' },
+      { id: 'facts_0f0f0f0f', type: 'code', op: 'query_facts', depends_on: ['universe_a1b2c3d4'] },
+      {
+        id: 'moat_12345678',
+        type: 'agent',
+        depends_on: ['facts_0f0f0f0f'],
+        instruction: 'Read the latest 10-K and say whether the company describes switching costs that lock customers in',
+      },
+    ],
+    max_cost_usd: 5,
+    context: {},
   }
-})
 
-test('a raw value is shown the way it is typed, and reads back as the same value', () => {
-  assert.equal(valueText(5e8, field('revenue')), '$500M')
-  assert.equal(valueText(2.5e9, field('revenue')), '$2.5B')
-  assert.equal(valueText(1500, field('revenue')), '$1.5K')
-  assert.equal(valueText(-5e6, field('revenue')), '-$5M')
-  assert.equal(valueText(0.2, field('gross_margin')), '20%')
-  assert.equal(valueText(0.153, field('gross_margin')), '15.3%')
-  assert.equal(valueText(2025, field('fiscal_year')), '2025')
-  assert.equal(valueText(1500, field('debt_to_equity')), '1500')
-  assert.equal(valueText('software', field('sic_description')), 'software')
-  // A figure no scale says exactly is written out, so editing a filter never changes it.
-  assert.equal(valueText(1_234_567_891, field('revenue')), '$1234567891')
-  const cases: [number, string][] = [[5e8, 'revenue'], [1_234_567_891, 'revenue'], [6.13, 'revenue'], [-2.5e9, 'revenue'], [0.153, 'gross_margin'], [-0.08, 'gross_margin'], [0.12345, 'gross_margin'], [2025, 'fiscal_year'], [0.5, 'debt_to_equity'], [3e6, 'debt_to_equity']]
-  for (const [raw, name] of cases) assert.equal(parseValue(valueText(raw, field(name)), field(name)), raw, `${raw} on ${name}`)
-})
-
-test('a filter reads in words, in display units', () => {
-  assert.equal(filterText({ field: 'revenue', op: 'gte', value: 5e8 }, field('revenue')), 'Revenue ≥ $500M')
-  assert.equal(filterText({ field: 'gross_margin', op: 'between', value: [0.2, 0.4] }, field('gross_margin')), 'Gross margin 20% to 40%')
-  assert.equal(filterText({ field: 'sic_description', op: 'contains', value: 'software' }, field('sic_description')), 'SIC description contains "software"')
-  assert.equal(filterText({ field: 'exchanges', op: 'in', value: ['NYSE', 'Nasdaq'] }, field('exchanges')), 'Exchanges in NYSE, Nasdaq')
-  assert.equal(filterText({ field: 'fiscal_period_end', op: 'gte', value: '2025-06-30' }, field('fiscal_period_end')), 'Fiscal period end ≥ 2025-06-30')
-  assert.equal(filterText({ field: 'revenue', op: 'is_null' }, field('revenue')), 'Revenue is empty')
-  // A field the guide does not know still says what it is, in raw units.
-  assert.equal(filterText({ field: 'roe', op: 'gt', value: 0.15 }, undefined), 'ROE > 0.15')
-})
-
-test('the dialog\'s draft is the filter as typed, and reads back as the same filter', () => {
-  const filters: Filter[] = [
-    { field: 'revenue', op: 'between', value: [5e8, 5e9] },
-    { field: 'gross_margin', op: 'gte', value: 0.5 },
-    { field: 'exchanges', op: 'in', value: ['NYSE', 'Nasdaq'] },
-    { field: 'sic_description', op: 'contains', value: 'software' },
-    { field: 'revenue', op: 'not_null' },
-  ]
-  assert.deepEqual(toDraft(filters[0]!, field('revenue')), { field: 'revenue', op: 'between', a: '$500M', b: '$5B' })
-  assert.deepEqual(toDraft(filters[2]!, field('exchanges')), { field: 'exchanges', op: 'in', a: 'NYSE, Nasdaq', b: '' })
-  for (const filter of filters) assert.deepEqual(fromDraft(toDraft(filter, field(filter.field)), field(filter.field)), { filter })
-})
-
-test('a draft that cannot be read says what is wrong with it', () => {
-  assert.deepEqual(fromDraft({ field: '', op: 'gte', a: '', b: '' }, undefined), { error: 'Pick a field.' })
-  assert.match((fromDraft({ field: 'revenue', op: 'gte', a: 'lots', b: '' }, field('revenue')) as { error: string }).error, /Cannot read "lots" \(\$, with K M B\)/)
-  assert.match((fromDraft({ field: 'revenue', op: 'between', a: '1M', b: '' }, field('revenue')) as { error: string }).error, /Cannot read ""/)
-  assert.match((fromDraft({ field: 'exchanges', op: 'in', a: ' , ', b: '' }, field('exchanges')) as { error: string }).error, /at least one value/)
-  assert.match((fromDraft({ field: 'debt_to_equity', op: 'contains', a: 'x', b: '' }, field('debt_to_equity')) as { error: string }).error, /takes </)
-})
-
-test('tickers are read as the SEC writes them, once each', () => {
-  assert.deepEqual(readTickers(' aapl, msft\nbrk-b  AAPL;nvda '), ['AAPL', 'MSFT', 'BRK-B', 'NVDA'])
-  assert.deepEqual(readTickers(''), [])
-})
-
-const ANSWER = {
-  session_id: 'scr_00000000000000aa',
-  universe: 5378,
-  count: 281,
-  count_before: 1204,
-  applied_filters: [
-    { field: 'gross_margin', op: 'gte', value: 0.5, matches: 2011 },
-    { field: 'revenue', op: 'not_null', matches: 4102 },
-  ],
-  tickers: null,
-  unknown_tickers: ['ZZZZ'],
-  include_unlisted: false,
-  sort: { field: 'revenue', dir: 'desc' },
-  qualitative_ready: false,
-  qualitative_max: 100,
-  offset: 0,
-}
-const LISTED = { filters: [{ field: 'gross_margin', op: 'gte', value: 0.5 }, { field: 'revenue', op: 'not_null' }] as Filter[], tickers: [] as string[], includeUnlisted: false }
-const VIEW = { ...LISTED, sort: DEFAULT_SORT, page: 0, columns: ['roe'] }
-
-test('a screen\'s answer is read from the dataset\'s meta', () => {
-  const screen = readScreen(ANSWER)!
-  assert.deepEqual([screen.sessionId, screen.universe, screen.count, screen.countBefore, screen.ready, screen.max], ['scr_00000000000000aa', 5378, 281, 1204, false, 100])
-  assert.deepEqual(screen.applied, [
-    { field: 'gross_margin', op: 'gte', value: 0.5, matches: 2011, left: null, removed: null },
-    { field: 'revenue', op: 'not_null', matches: 4102, left: null, removed: null },
-  ])
-  assert.deepEqual([screen.tickers, screen.unknownTickers], [[], ['ZZZZ']])
-  // Nothing yet, or an answer that is not a screen's.
-  assert.equal(readScreen({}), null)
-})
-
-const FUNNEL = {
-  ...ANSWER,
-  applied_filters: [
-    { field: 'gross_margin', op: 'gte', value: 0.5, matches: 2011, left: 2011, removed: [
-      { cik: 104169, ticker: 'WMT', name: 'Walmart Inc.', value: 0.249 },
-      { cik: 1, ticker: null, name: 'Unlisted Trust', value: null },
-      'not a company',
-    ] },
-    { field: 'revenue', op: 'not_null', matches: 4102, left: 281, removed: [] },
-  ],
-}
-
-test('what each filter left and whom it removed is read when the server says, and is nothing when it does not', () => {
-  const screen = readScreen(FUNNEL)!
-  assert.deepEqual(screen.applied[0], { field: 'gross_margin', op: 'gte', value: 0.5, matches: 2011, left: 2011, removed: [
-    { ticker: 'WMT', name: 'Walmart Inc.', value: 0.249 },
-    { ticker: null, name: 'Unlisted Trust', value: null },
-  ] })
-  assert.deepEqual([screen.applied[1]!.left, screen.applied[1]!.removed], [281, []])
-  // A server from before the funnel: the filters are read as they were.
-  assert.deepEqual(readScreen(ANSWER)!.applied.map((filter) => [filter.left, filter.removed]), [[null, null], [null, null]])
-  // What the session holds is the filter, and nothing the answer said about it.
-  assert.deepEqual(echoOf(screen)!.filters, LISTED.filters)
-})
-
-test('the funnel is the universe and then each filter in its turn: what it left, how many it removed, and the first of them', () => {
-  const rows = funnelRows(LISTED, readScreen(FUNNEL))
-  assert.deepEqual(rows.map((row) => row.filter), [null, ...LISTED.filters])
-  assert.deepEqual(rows.map((row) => row.answer && [row.answer.left, row.answer.out]), [[5378, null], [2011, 3367], [281, 1730]])
-  assert.deepEqual(rows[1]!.answer!.removed!.map((company) => company.ticker), ['WMT', null])
-  assert.equal(new Set(rows.map((row) => row.key)).size, 3)
-})
-
-test('the funnel is drawn from the state before any answer, and a row keeps its answer while what it is of has not changed', () => {
-  // Nothing has answered yet: the rows are there, with nothing in them.
-  assert.deepEqual(funnelRows(LISTED, null).map((row) => [row.filter?.field ?? null, row.answer]), [[null, null], ['gross_margin', null], ['revenue', null]])
-  // A filter added at the end: the answer on screen still says what the rows before it left.
-  const more = { ...LISTED, filters: [...LISTED.filters, { field: 'debt_to_equity', op: 'lt', value: 1 } as Filter] }
-  assert.deepEqual(funnelRows(more, readScreen(FUNNEL)).map((row) => row.answer?.left ?? null), [5378, 2011, 281, null])
-  // One changed in the middle: it and every row after it wait for the next answer.
-  const changed = { ...LISTED, filters: [{ field: 'gross_margin', op: 'gte', value: 0.6 } as Filter, LISTED.filters[1]!] }
-  assert.deepEqual(funnelRows(changed, readScreen(FUNNEL)).map((row) => row.answer !== null), [true, false, false])
-  // Another universe: nothing on screen is of this list.
-  assert.deepEqual(funnelRows({ ...LISTED, tickers: ['AAPL'] }, readScreen(FUNNEL)).map((row) => row.answer !== null), [false, false, false])
-  // The same list, however its tickers were typed.
-  const own = readScreen({ ...FUNNEL, tickers: ['AAPL', 'MSFT'] })
-  assert.deepEqual(funnelRows({ ...LISTED, tickers: ['aapl', 'MSFT'] }, own).map((row) => row.answer !== null), [true, true, true])
-})
-
-test('a server that does not say what each filter left still gives the first row and the last', () => {
-  const between = { field: 'debt_to_equity', op: 'lt', value: 1 }
-  const answer = { ...ANSWER, count: 40, applied_filters: [ANSWER.applied_filters[0], { ...between, matches: 900 }, ANSWER.applied_filters[1]] }
-  const asked = { ...LISTED, filters: [LISTED.filters[0]!, between as Filter, LISTED.filters[1]!] }
-  // The first filter leaves what it matches on its own and the last what passes all of them; the one between is not known.
-  assert.deepEqual(funnelRows(asked, readScreen(answer)).map((row) => row.answer && [row.answer.left, row.answer.out]), [[5378, null], [2011, 3367], [null, null], [40, null]])
-})
-
-test('one row of the funnel is at work at a time: the next of an answer still being shown, or the first a call is out for', () => {
-  assert.deepEqual(funnelStates(3, 3, 3, false), ['done', 'done', 'done'])
-  // The answer is in and its rows are shown one after another.
-  assert.deepEqual(funnelStates(3, 3, 1, false), ['done', 'working', 'pending'])
-  // A filter was added: the rows before it stand, and it waits for the call.
-  assert.deepEqual(funnelStates(3, 1, 1, true), ['done', 'working', 'pending'])
-  assert.deepEqual(funnelStates(3, 0, 0, true), ['working', 'pending', 'pending'])
-  // A call that failed: nothing is on its way.
-  assert.deepEqual(funnelStates(3, 1, 1, false), ['done', 'pending', 'pending'])
-})
-
-test('how far two lists agree from the start', () => {
-  assert.equal(commonPrefix(['a', 'b', 'c'], ['a', 'b', 'x']), 2)
-  assert.equal(commonPrefix(['a'], ['a', 'b']), 1)
-  assert.equal(commonPrefix([], ['a']), 0)
-})
-
-test('a removed company is named by its ticker, with the value that failed where that is a figure', () => {
-  assert.equal(removedText({ ticker: 'WMT', name: 'Walmart Inc.', value: 0.249 }, field('gross_margin')), 'WMT 24.9%')
-  assert.equal(removedText({ ticker: 'LGIH', name: 'LGI Homes', value: 4.99e8 }, field('revenue')), 'LGIH $499.0M')
-  // No value is why a comparison removed it.
-  assert.equal(removedText({ ticker: 'XYZ', name: 'XYZ Corp', value: null }, field('revenue')), 'XYZ —')
-  // A company without a ticker goes by its name; text and lists say too much for a line of names.
-  assert.equal(removedText({ ticker: null, name: 'Unlisted Trust', value: 'Real estate investment trusts' }, field('sic_description')), 'Unlisted Trust')
-  assert.equal(removedText({ ticker: 'AAPL', name: 'Apple Inc.', value: 0.4 }, undefined), 'AAPL')
-})
-
-test('the orchestrator is told what each filter left, as the user sees it, and not whom it removed', () => {
-  assert.deepEqual(publishedFilters(readScreen(FUNNEL)), [
-    { field: 'gross_margin', op: 'gte', value: 0.5, matches: 2011, left: 2011 },
-    { field: 'revenue', op: 'not_null', matches: 4102, left: 281 },
-  ])
-  assert.deepEqual(publishedFilters(readScreen(ANSWER)), ANSWER.applied_filters)
-  assert.deepEqual(publishedFilters(null), [])
-})
-
-test('the first call sends the whole list; one that only sorts, pages or adds columns names the session and nothing of the list', () => {
-  assert.deepEqual(screenArgs({ ...VIEW, sessionId: null }, null, 200), {
-    filters: LISTED.filters, include_unlisted: false, sort: DEFAULT_SORT, columns: ['roe'], limit: 200, offset: 0, removed_names: REMOVED_NAMES,
+  it('lists a plan\'s steps in order, pending, each with a label', () => {
+    const steps = planSteps(revision(plan))
+    assert.deepEqual(
+      steps.map((s) => [s.step_id, s.status, s.reused]),
+      [
+        ['universe_a1b2c3d4', 'pending', false],
+        ['facts_0f0f0f0f', 'pending', false],
+        ['moat_12345678', 'pending', false],
+      ],
+    )
+    assert.equal(steps[0]!.label, 'universe · resolve_universe')
+    assert.equal(steps[1]!.label, 'facts · query_facts')
+    assert.equal(steps[2]!.type, 'agent')
+    assert.equal(steps[2]!.label, 'moat · agent')
+    assert.deepEqual(planSteps(null), [])
+    assert.deepEqual(planSteps(revision(null)), [])
   })
-  const echo = echoOf(readScreen(ANSWER)!)!
-  assert.deepEqual(screenArgs({ ...VIEW, page: 1, sessionId: echo.sessionId }, echo, 200), {
-    session_id: 'scr_00000000000000aa', sort: DEFAULT_SORT, columns: ['roe'], limit: 200, offset: 200, removed_names: REMOVED_NAMES,
+
+  it('puts the steps reused from the parent run first, done', () => {
+    const edited = {
+      steps: [{ id: 'qal_9999cccc', type: 'agent', depends_on: ['flt_2222bbbb'] }],
+      parent_run_id: 'core_1',
+    }
+    const fromEdit = planSteps(revision(edited, ['u_1111aaaa', 'flt_2222bbbb']))
+    assert.deepEqual(
+      fromEdit.map((s) => [s.step_id, s.label, s.status, s.reused]),
+      [
+        ['u_1111aaaa', 'u', 'succeeded', true],
+        ['flt_2222bbbb', 'flt', 'succeeded', true],
+        ['qal_9999cccc', 'qal · agent', 'pending', false],
+      ],
+    )
   })
-  // A changed list goes whole, under the same session, and still without tickers: nobody gave any.
-  const changed = screenArgs({ ...VIEW, filters: [LISTED.filters[0]!], sessionId: echo.sessionId }, echo, 200)
-  assert.deepEqual([changed.session_id, changed.filters, 'tickers' in changed, changed.include_unlisted], ['scr_00000000000000aa', [LISTED.filters[0]], false, false])
-  // A session that came back from the panel's state, with no answer yet to say what it holds.
-  assert.deepEqual(Object.keys(screenArgs({ ...VIEW, sessionId: 'scr_restored' }, null, 200)).sort(), ['columns', 'filters', 'include_unlisted', 'limit', 'offset', 'removed_names', 'session_id', 'sort'])
-})
 
-test('no tickers leave the view unless the user has a list of their own: not as a parameter, not as a column', () => {
-  // What a row carries anyway says nothing as a column, whoever wrote it into the state.
-  const named = screenArgs({ ...VIEW, columns: ['name', 'ticker', 'tickers', 'sic_description', 'cik', 'net_income'], sessionId: null }, null, 200)
-  assert.deepEqual(named.columns, ['net_income'])
-  assert.equal('tickers' in named, false)
-  // A list of the user's own goes as the server's tickers parameter.
-  const own = screenArgs({ ...VIEW, tickers: ['AAPL', 'MSFT'], sessionId: null }, null, 200)
-  assert.deepEqual(own.tickers, ['AAPL', 'MSFT'])
-  // Clearing it is the one time an empty list is sent: left out, the session's list would stay.
-  const held = { ...echoOf(readScreen(ANSWER)!)!, tickers: ['AAPL', 'MSFT'] }
-  const cleared = screenArgs({ ...VIEW, tickers: [], sessionId: held.sessionId }, held, 200)
-  assert.deepEqual(cleared.tickers, [])
-})
-
-test('the session is in step with the state whatever order a filter\'s keys were written in, and however the tickers were typed', () => {
-  const echo = echoOf(readScreen({ ...ANSWER, tickers: ['AAPL', 'MSFT'] })!)!
-  const reordered = [{ op: 'gte', value: 0.5, field: 'gross_margin' }, { op: 'not_null', field: 'revenue' }] as Filter[]
-  assert.equal(inSync({ ...LISTED, filters: reordered, tickers: ['aapl', 'MSFT'], sessionId: echo.sessionId }, echo), true)
-  assert.equal(inSync({ ...LISTED, tickers: ['AAPL'], sessionId: echo.sessionId }, echo), false)
-  assert.equal(inSync({ ...LISTED, tickers: ['AAPL', 'MSFT'], includeUnlisted: true, sessionId: echo.sessionId }, echo), false)
-  assert.equal(inSync({ ...LISTED, tickers: ['AAPL', 'MSFT'], sessionId: 'scr_other' }, echo), false)
-  assert.equal(inSync({ ...LISTED, sessionId: null }, null), false)
-})
-
-test('a list over the limit says by how many', () => {
-  assert.equal(overLimit({ count: 281, max: 100 }), 'The list has 281 companies, 181 over the 100 the qualitative stage takes. Narrow it first.')
-  assert.equal(overLimit({ count: 0, max: 100 }), 'The list is empty: there is nothing to check.')
-})
-
-test('a criterion\'s id is made from its question, fits the server\'s pattern, and is its own', () => {
-  assert.equal(slug('Does the company depend on a sole-source supplier?'), 'depend_sole_source_supplier')
-  assert.equal(slug("Has the company's management disclosed a material cybersecurity incident?"), 'management_disclosed_material')
-  assert.equal(slug('Does the company depend on a sole-source supplier?', ['depend_sole_source_supplier']), 'depend_sole_source_supplier_2')
-  assert.equal(slug('Is it?'), 'is_it')
-  assert.equal(slug('¿¿¿???'), 'criterion')
-  for (const question of ['Does the company depend on a sole-source supplier?', 'x'.repeat(300), 'A B C D E F G', '¿?']) assert.match(slug(question, ['criterion']), /^[a-z0-9_]{1,40}$/)
-})
-
-test('a run starts when it is asked for and the view has not already started it', () => {
-  const criteria = [{ id: 'sole_source', question: 'Does the company depend on a sole-source supplier?' }]
-  assert.equal(needsStart(criteria, {}), true)
-  // What a model fills in beside the request does not count as started.
-  assert.equal(needsStart(criteria, { id: '', status: 'running', error: '' }), true)
-  assert.equal(needsStart(criteria, { status: 'done' }), true)
-  assert.equal(needsStart(criteria, { id: 'run_00000000000000bb', status: 'running' }), false)
-  assert.equal(needsStart(criteria, { id: 'run_00000000000000bb', status: 'done' }), false)
-  assert.equal(needsStart(criteria, { status: 'error', error: 'screener-mcp/jaspers is connecting' }), false)
-  // Criteria alone never start a run: it costs model calls for every company.
-  assert.equal(needsStart(criteria, null), false)
-  assert.equal(needsStart(criteria, undefined), false)
-  assert.equal(needsStart([], {}), false)
-})
-
-test('a started run is read from the start reply', () => {
-  assert.deepEqual(readStart(JSON.stringify({ run_id: 'run_00000000000000bb', session_id: 'scr_1', status: 'queued', total: 37 })), { runId: 'run_00000000000000bb', total: 37 })
-  assert.throws(() => readStart('not json'), /no run id/)
-  assert.throws(() => readStart(JSON.stringify({ status: 'queued' })), /no run id/)
-})
-
-const CITATION = {
-  id: 'c7f3a2b1', title: 'AAPL 10-K · Item 1A Risk Factors · filed 2025-10-31', quote: 'We depend on a single supplier',
-  url: 'https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/aapl-20250927.htm#:~:text=We%20depend',
-  ticker: 'AAPL', form: '10-K', item: '1A', accession: '0000320193-25-000079',
-}
-const META = {
-  run_id: 'run_00000000000000bb', session_id: 'scr_1', status: 'running', created_at: '2026-09-20T00:00:00Z', finished_at: null,
-  criteria: [{ id: 'sole_source', question: 'Does the company depend on a sole-source supplier?' }],
-  progress: { total: 3, queued: 0, running: 1, error: 1, pass: 1, fail: 0, unclear: 0, unverified: 0 },
-  citations: [CITATION, { id: '', quote: 'no id' }, { id: 'cbad', title: 't', quote: 'q', url: 'http://not-https.example' }],
-}
-const ROWS = [
-  { cik: 320193, ticker: 'AAPL', name: 'Apple Inc.', status: 'done', verdict: 'pass', error: null, criteria: [{
-    id: 'sole_source', verdict: 'pass', rationale: 'It names one supplier.', verification: 'supports', confidence: 0.93, note: '', evidence: ['c7f3a2b1'],
-    gathered: { searched: ['w1', 'w2', 'w3', 'w4', 'w5'], judged: 9, paragraphs: 31, good: [{ chunk_id: 'x', paragraph: 2 }, { chunk_id: 'y', paragraph: 0 }] },
-  }] },
-  { cik: 789019, ticker: 'MSFT', name: 'Microsoft Corp', status: 'running', verdict: null, error: null, criteria: [] },
-  { cik: 1018724, ticker: 'AMZN', name: 'Amazon.com Inc', status: 'error', verdict: null, error: 'Bedrock timed out', criteria: [] },
-]
-
-test('a run is read from its answer: results from the rows, the rest from the meta, each quote once under its id', () => {
-  const run = readRun(META, ROWS)
-  assert.equal(run.status, 'running')
-  assert.deepEqual(run.progress, META.progress)
-  assert.deepEqual(run.criteria, META.criteria)
-  assert.deepEqual(run.results.map((r) => [r.ticker, r.status, r.verdict, r.error]), [['AAPL', 'done', 'pass', null], ['MSFT', 'running', null, null], ['AMZN', 'error', null, 'Bedrock timed out']])
-  assert.deepEqual(run.results[0]!.criteria[0], {
-    id: 'sole_source', verdict: 'pass', rationale: 'It names one supplier.', verification: 'supports', confidence: 0.93, note: '', evidence: ['c7f3a2b1'],
-    gathered: { searched: 5, judged: 9, paragraphs: 31, relevant: 2 },
+  it('lays the run\'s progress over the plan by step id and adds steps the plan does not hold', () => {
+    const planned = planSteps(revision({ steps: plan.steps }, ['seed_deadbeef']))
+    const progress: PlanStepInfo[] = [
+      {
+        ...planned[1]!,
+        label: 'resolve_universe',
+        status: 'succeeded',
+        total: 1,
+        succeeded: 1,
+        row_count: 5120,
+      },
+      { ...planned[3]!, label: 'moat', status: 'running', total: 40, succeeded: 12, running: 4, cost_usd: 0.31 },
+      { ...planned[0]!, reused: false, status: 'pending' },
+      { ...planned[2]!, step_id: 'extra_00000000', label: 'Extra', status: 'pending' },
+    ]
+    const merged = mergeStepProgress(planned, progress)
+    assert.deepEqual(
+      merged.map((s) => [s.step_id, s.status, s.reused]),
+      [
+        ['seed_deadbeef', 'succeeded', true],
+        ['universe_a1b2c3d4', 'succeeded', false],
+        ['facts_0f0f0f0f', 'pending', false],
+        ['moat_12345678', 'running', false],
+        ['extra_00000000', 'pending', false],
+      ],
+    )
+    assert.equal(merged[1]!.label, 'universe · resolve_universe')
+    assert.equal(merged[1]!.row_count, 5120)
+    assert.equal(merged[3]!.succeeded, 12)
+    assert.equal(merged[3]!.cost_usd, 0.31)
+    assert.deepEqual(mergeStepProgress([], progress), progress)
   })
-  // Only what a card shows is kept; a citation with no id is dropped, a link that is not https is not a link.
-  assert.deepEqual(run.citations['c7f3a2b1'], { id: 'c7f3a2b1', title: CITATION.title, url: CITATION.url, quote: CITATION.quote })
-  assert.deepEqual(Object.keys(run.citations), ['c7f3a2b1', 'cbad'])
-  assert.equal(run.citations['cbad']!.url, null)
+
+  it('labels a planner-named step by its name, and its op when it has one', () => {
+    assert.equal(stepLabel('insider_buys_a1b2c3d4'), 'insider_buys')
+    assert.equal(stepLabel({ step_id: 'calc_a1b2c3d4', op: 'compute' }), 'calc · compute')
+  })
 })
 
-test('a run without evidence, a run as text, and an answer that is nothing are all read', () => {
-  const brief = readRun({ ...META, status: 'done', citations: undefined }, [{ ...ROWS[0], criteria: [{ id: 'sole_source', verdict: 'pass', rationale: 'r', verification: 'supports', confidence: 0.9, note: '' }] }])
-  assert.equal(brief.status, 'done')
-  assert.deepEqual(brief.results[0]!.criteria[0]!.evidence, [])
-  assert.equal(brief.results[0]!.criteria[0]!.gathered, null)
-  assert.deepEqual(brief.citations, {})
-  assert.deepEqual(readRunText(JSON.stringify({ ...META, results: ROWS })), readRun(META, ROWS))
-  const nothing = readRunText('not json')
-  assert.deepEqual([nothing.status, nothing.results, nothing.progress.total], ['running', [], 0])
+describe('a running step\'s work', () => {
+  it('lists the companies an agent step reads, those being read first, with their searches', () => {
+    const detail = parseStepDetailPayload({
+      run_id: 'run_1',
+      step_id: 'qal_1',
+      step: {
+        id: 'qal_1',
+        type: 'agent',
+        instruction:
+          'Start from the pre-retrieved passages in your input row. Fill each field:\n- founder_name: Who? Read further only to confirm and cite.',
+      },
+      instances: [
+        {
+          instance_key: '102402',
+          company: 'UI',
+          status: 'succeeded',
+          cost_usd: 0.021,
+          output_json: { ticker: 'UI', _notes: 'Pera founded it.' },
+          started_at: '2026-12-02T18:57:30Z',
+          finished_at: '2026-12-02T18:57:50Z',
+        },
+        { instance_key: '4104', company: 'NTWK', status: 'running', started_at: '2026-12-02T18:58:00Z' },
+        { instance_key: '777', status: 'pending' },
+        { instance_key: '_', status: 'succeeded' },
+      ],
+      tool_calls: [
+        { item_key: '4104', tool_name: 'search_chunks', created_at: '2026-12-02T18:58:01Z' },
+        { item_key: '4104', tool_name: 'fetch_section', created_at: '2026-12-02T18:58:05Z' },
+      ],
+      rows: null,
+    })
+    assert.equal(detail.description, 'Fill each field:\n- founder_name: Who?')
+    assert.deepEqual(
+      detail.instances.map((i) => [i.company, i.status, i.tool_calls, i.last_tool]),
+      [
+        ['NTWK', 'running', 2, 'fetch_section'],
+        ['UI', 'succeeded', 0, null],
+        ['777', 'pending', 0, null],
+      ],
+    )
+    assert.equal(detail.instances[1]!.note, 'Pera founded it.')
+  })
+
+  it('says what a search step looks for', () => {
+    const detail = parseStepDetailPayload({
+      step: {
+        id: 'sem_1',
+        op: 'search_chunks',
+        params: { query: 'founder CEO', form_types: ['DEF 14A', '10-K'], since: '2024-01-01' },
+      },
+    })
+    assert.equal(detail.description, 'Searching DEF 14A, 10-K filings since 2024-01-01 for “founder CEO”')
+    assert.deepEqual(detail.instances, [])
+  })
+
+  it('counts time as seconds, minutes, and hours', () => {
+    const start = '2026-12-02T18:00:00Z'
+    const at = (s: number): number => Date.parse(start) + s * 1000
+    assert.equal(formatElapsed(start, null, at(45)), '45s')
+    assert.equal(formatElapsed(start, null, at(151)), '2:31')
+    assert.equal(formatElapsed(start, null, at(3723)), '1:02:03')
+    assert.equal(formatElapsed(start, '2026-12-02T18:00:20Z', at(999)), '20s')
+    assert.equal(formatElapsed(null, null, at(1)), null)
+  })
 })
 
-test('where a run is reads in one line, and its earnings calls come before any company is read', () => {
-  const run = readRun(META, ROWS)
-  assert.equal(progressText(run), 'reading: 2 of 3 · 1 pass · 0 fail · 0 unclear · 0 unverified · 1 error')
-  assert.equal(progressText({ status: 'done', progress: { ...META.progress, running: 0, error: 0, fail: 2 }, phase: null }), '3 read · 1 pass · 2 fail · 0 unclear · 0 unverified')
-  assert.equal(doingText(run), 'reading: 2 of 3')
-  assert.equal(finished(run.progress), 2)
-  const fetching = { ...run, phase: { status: 'fetching' as const, done: 1, total: 3 } }
-  assert.equal(doingText(fetching), 'fetching earnings calls: 1 of 3')
-  // A run that is over read every company, whatever its last answer says of the phase.
-  assert.equal(doingText({ ...fetching, status: 'done' }), '3 read')
-})
+describe('what a run\'s agents are doing, as Core reports it', () => {
+  const activityEvent = (seq: number, payload: Record<string, unknown>, run = 'run_1') => ({
+    seq,
+    kind: 'core_agent_activity',
+    payload: { screen_run_id: run, data: { event_id: seq, created_at: '2026-12-03T05:00:00Z', payload } },
+  })
 
-test('a run says when it started, where its earnings calls are, and the step of a company being read', () => {
-  const run = readRun({ ...META, earnings_calls: { status: 'fetching', done: 1, total: 3, calls: 1, failed: 0 } }, [ROWS[0]!, { ...ROWS[1], step: 'jev' }, ROWS[2]!])
-  assert.deepEqual(run.phase, { status: 'fetching', done: 1, total: 3 })
-  assert.deepEqual([run.createdAt, run.finishedAt], ['2026-09-20T00:00:00Z', null])
-  assert.deepEqual(run.results.map((result) => result.step), [null, 'jev', null])
-  // A server that says nothing of the phase, or something this view has not heard of.
-  assert.equal(readRun(META, ROWS).phase, null)
-  assert.equal(readRun({ ...META, earnings_calls: { status: 'paused' } }, ROWS).phase, null)
-})
+  it('says each action in a short sentence, and leaves out what a person does not read', () => {
+    assert.equal(activitySentence({ kind: 'tool', tool: 'search_chunks', args: { query: 'raised full-year guidance' } }), 'Searching filings for “raised full-year guidance”')
+    assert.equal(activitySentence({ kind: 'tool', tool: 'get_transcript', args: {} }), 'Reading an earnings call')
+    assert.equal(activitySentence({ kind: 'tool', tool: 'new_tool' }), 'Calling new_tool')
+    assert.equal(activitySentence({ kind: 'thought', text: '**Checking the guidance**\n\nThe Q3 call says...' }), 'Checking the guidance')
+    assert.equal(activitySentence({ kind: 'done', status: 'succeeded', verification: 'verified' }), 'Finished: succeeded, verified')
+    assert.equal(activitySentence({ kind: 'usage', tokens_in: 10 }), null)
+    assert.equal(shortLine('One. Two.'), 'One')
+  })
 
-test('a run is read whole once, and after that only the companies not yet over are asked for', () => {
-  assert.deepEqual(followArgs('run_1', null, 3), { run_id: 'run_1' })
-  const waiting = (cik: number, ticker: string | null): Record<string, unknown> => ({ cik, ticker, name: 'A company', status: 'queued', verdict: null, error: null, criteria: [] })
-  const seen = readRun(META, [...ROWS, waiting(4, 'NVDA'), waiting(5, null)])
-  // A company with no ticker cannot be asked for by one.
-  assert.deepEqual(followArgs('run_1', seen, 3), { run_id: 'run_1', wait_seconds: 3, tickers: ['MSFT', 'NVDA'] })
-  // No company is read while the earnings calls are fetched, so none is asked for: the answer is the counts alone.
-  assert.deepEqual(followArgs('run_1', { ...seen, phase: { status: 'fetching', done: 1, total: 5 } }, 3), { run_id: 'run_1', wait_seconds: 3, tickers: [] })
-})
+  it('reads a run\'s activity from its session events, by company', () => {
+    const a = coreActivity(activityEvent(5, { step_id: 'qal_1', instance_key: '1045810', ticker: 'NVDA', kind: 'tool', tool: 'list_filings' }), 'run_1')
+    assert.deepEqual(a && [a.step_id, a.who, a.text, a.at], ['qal_1', 'NVDA', 'Listing its filings', '2026-12-03T05:00:00Z'])
+    assert.equal(coreActivity(activityEvent(6, { step_id: 'qal_1', kind: 'thinking' }), 'run_2'), null)
+    assert.equal(coreActivity({ seq: 7, kind: 'core_step_succeeded', payload: { screen_run_id: 'run_1' } }, 'run_1'), null)
+    const sweep = coreActivity(activityEvent(8, { step_id: 'sem_1', instance_key: '_', kind: 'progress', phase: 'searching', done: 40, total: 100 }), 'run_1')
+    assert.deepEqual(sweep?.work, { phase: 'searching', done: 40, total: 100 })
+    assert.equal(sweep?.who, '')
+  })
 
-test('an answer that holds some of the companies brings the run up to date and keeps the rest', () => {
-  const seen = readRun(META, ROWS)
-  const next = readRun({ ...META, progress: { ...META.progress, running: 0, fail: 1 } }, [{ ...ROWS[1], status: 'done', verdict: 'fail' }])
-  const merged = mergeRun(seen, next)
-  assert.deepEqual(merged.results.map((result) => [result.ticker, result.status, result.verdict]), [['AAPL', 'done', 'pass'], ['MSFT', 'done', 'fail'], ['AMZN', 'error', null]])
-  assert.deepEqual(merged.progress, next.progress)
-  assert.equal(merged.results[0], seen.results[0])
-})
+  it('keeps each company\'s own stream of what it did, and how it ended', () => {
+    const items = [
+      { step_id: 'q', instance_key: '1', ticker: 'NVDA', kind: 'thinking' },
+      { step_id: 'q', instance_key: '2', ticker: 'MSFT', kind: 'tool', tool: 'get_transcript' },
+      { step_id: 'q', instance_key: '1', ticker: 'NVDA', kind: 'tool', tool: 'search_chunks', args: { query: 'guidance' } },
+      { step_id: 'q', instance_key: '2', ticker: 'MSFT', kind: 'done', status: 'succeeded' },
+      { step_id: 'q', instance_key: '1', ticker: 'NVDA', kind: 'usage', tokens_in: 5 },
+      { step_id: 's', instance_key: '_', kind: 'progress', phase: 'searching', done: 3, total: 9 },
+    ].map((p, i) => coreActivity(activityEvent(i + 1, p), 'run_1')!)
+    const folded = foldRunActivity(emptyRunActivity('run_1'), items)
+    const nvda = folded.workers['q|NVDA']!
+    const msft = folded.workers['q|MSFT']!
+    assert.deepEqual(Object.keys(folded.workers), ['q|NVDA', 'q|MSFT'])
+    assert.deepEqual(nvda.lines.map((a) => a.text), ['Thinking', 'Searching filings for “guidance”'], 'usage is not a line')
+    assert.equal(nvda.done, null)
+    assert.equal(msft.done?.status, 'succeeded')
+    assert.equal(msft.lines.length, 2)
+    assert.deepEqual(folded.work.s, { phase: 'searching', done: 3, total: 9 })
+  })
 
-test('how long a run has gone reads as a clock, from when the server says it started', () => {
-  const at = (iso: string): number => Date.parse(iso)
-  const going = { createdAt: '2026-09-20T00:00:00Z', finishedAt: null }
-  assert.equal(elapsedText(going, at('2026-09-20T00:01:42Z')), '1:42')
-  assert.equal(elapsedText(going, at('2026-09-20T01:02:03Z')), '1:02:03')
-  // A finished run took what it took, whenever it is looked at.
-  assert.equal(elapsedText({ ...going, finishedAt: '2026-09-20T00:04:10Z' }, at('2026-09-21T00:00:00Z')), '4:10')
-  // A clock behind the server's never counts backwards; a run that does not say when it started has no clock.
-  assert.equal(elapsedText(going, at('2026-09-19T23:59:00Z')), '0:00')
-  assert.equal(elapsedText({ createdAt: null, finishedAt: null }, at('2026-09-20T00:00:00Z')), null)
-})
+  it('shows Thinking only as a worker\'s latest line, and how it ended', () => {
+    const lines = [
+      { kind: 'thinking', text: 'Thinking' },
+      { kind: 'tool', text: 'Reading an earnings call' },
+      { kind: 'thinking', text: 'Thinking' },
+    ].map((p, i) => ({ seq: i, at: null, step_id: 'q', who: 'NVDA', item: '', work: null, status: null, ...p }))
+    assert.deepEqual(streamLines(lines).map((a) => a.text), ['Reading an earnings call', 'Thinking'])
+    assert.deepEqual(streamLines(lines.slice(0, 2)).map((a) => a.text), ['Reading an earnings call'])
+    const done = { ...lines[0]!, kind: 'done', text: 'Finished: found, verified', status: 'found' }
+    assert.equal(workerResult({ key: 'q|NVDA', step_id: 'q', who: 'NVDA', lines, done }), 'found, verified')
+    assert.equal(workerDoing({ key: 'q|NVDA', step_id: 'q', who: 'NVDA', lines, done: null }), 'Reading an earnings call')
+    assert.equal(workerDoing({ key: 'q|NVDA', step_id: 'q', who: 'NVDA', lines: lines.slice(0, 1), done: null }), 'Thinking')
+  })
 
-test('a company being read is somewhere along the steps the server takes it through', () => {
-  assert.deepEqual(readingAt('search'), { at: 0, of: 4, word: 'search' })
-  assert.deepEqual(readingAt('jev'), { at: 1, of: 4, word: 'relevance' })
-  assert.deepEqual(readingAt('verify'), { at: 3, of: 4, word: 'verify' })
-  // Not on a step yet, or on one this view has not heard of.
-  assert.equal(readingAt(null), null)
-  assert.equal(readingAt('rerank'), null)
-})
-
-test('a verification that did not hold is marked; one that did, or a claim of absence, is not', () => {
-  assert.equal(verificationMark('supports'), null)
-  assert.equal(verificationMark('not_checked'), null)
-  assert.equal(verificationMark(''), null)
-  assert.match(verificationMark('contradicts')!, /contradicts/)
-  assert.match(verificationMark('says_nothing')!, /does not show/)
-  assert.match(verificationMark('uncertain')!, /not confident/)
-})
-
-test('what was searched and read for a criterion reads in one line', () => {
-  assert.equal(gatheredText({ searched: 5, judged: 9, paragraphs: 31, relevant: 2 }), '5 searches made, 9 passages judged, 31 paragraphs read, 2 relevant')
-  assert.equal(gatheredText({ searched: 1, judged: 1, paragraphs: 1, relevant: 0 }), '1 search made, 1 passage judged, 1 paragraph read, 0 relevant')
-})
-
-test('the open company\'s evidence is text a model can quote: a first line that names it, and every quote with its marker', () => {
-  const run = readRun(META, ROWS)
-  const text = evidenceText(run.results[0]!, run.criteria, run.citations, 'run_00000000000000bb')
-  assert.equal(text, [
-    'Screener evidence for AAPL (Apple Inc.), qualitative run run_00000000000000bb: pass',
-    '',
-    '## sole_source: Does the company depend on a sole-source supplier?',
-    'Verdict: pass (verification: supports, confidence 0.93)',
-    'Rationale: It names one supplier.',
-    '- "We depend on a single supplier" [^c7f3a2b1] (AAPL 10-K · Item 1A Risk Factors · filed 2025-10-31)',
-    'Retrieval: 5 searches made, 9 passages judged, 31 paragraphs read, 2 relevant.',
-  ].join('\n'))
-  assert.match(evidenceText(run.results[2]!, run.criteria, run.citations, 'run_1'), /^Screener evidence for AMZN \(Amazon\.com Inc\), qualitative run run_1: error\n\nError: Bedrock timed out$/)
-})
-
-function output(over: Partial<Output>): Output {
-  return { session_id: 'scr_1', universe: 5378, count: 281, applied_filters: [], tickers: [], unknown_tickers: [], sort: DEFAULT_SORT, qualitative_ready: false, qualitative_max: 100, open: '', ...over }
-}
-
-test('the output fits what the app takes: the tickers at the end of the page give way, nothing else does', () => {
-  const small = output({ tickers: ['AAPL', 'MSFT'] })
-  assert.equal(fitOutput(small), small)
-  const big = output({ tickers: Array.from({ length: 1000 }, (_, i) => `TICK${i}`), applied_filters: ANSWER.applied_filters as Output['applied_filters'] })
-  const fitted = fitOutput(big)
-  assert.ok(new TextEncoder().encode(JSON.stringify(fitted)).length <= OUTPUT_BYTES)
-  assert.ok(fitted.tickers.length > 100 && fitted.tickers.length < 1000)
-  assert.deepEqual(fitted.tickers, big.tickers.slice(0, fitted.tickers.length))
-  assert.deepEqual({ ...fitted, tickers: [] }, { ...big, tickers: [] })
-})
-
-test('the summary says how many pass, of how many, behind which screen, and where the run is', () => {
-  assert.equal(summarize({ filters: LISTED.filters, sort: DEFAULT_SORT }, output({})), 'Screener: 281 of 5,378 pass 2 filters, sort revenue desc')
-  assert.equal(
-    summarize({ filters: [LISTED.filters[0]!], tickers: ['AAPL', 'MSFT'], sort: { field: 'roe', dir: 'asc' } }, output({ count: 2, universe: 2, qualitative_ready: true })),
-    'Screener: 2 of 2 pass 1 filter, own list of 2, sort roe asc, ready for the qualitative stage',
-  )
-  assert.equal(
-    summarize({}, output({ count: 3, qualitative: { run_id: 'run_1', status: 'running', progress: META.progress }, open: 'AAPL' })),
-    'Screener: 3 of 5,378 pass, sort revenue desc, qualitative run running: reading: 2 of 3 · 1 pass · 0 fail · 0 unclear · 0 unverified · 1 error, evidence open for AAPL',
-  )
-  assert.equal(
-    summarize({}, output({ count: 3, qualitative: { run_id: 'run_1', status: 'running', progress: { ...META.progress, queued: 3, running: 0, error: 0, pass: 0 }, earnings_calls: { status: 'fetching', done: 1, total: 3 } } })),
-    'Screener: 3 of 5,378 pass, sort revenue desc, qualitative run running: fetching earnings calls: 1 of 3 · 0 pass · 0 fail · 0 unclear · 0 unverified',
-  )
-  assert.equal(summarize({}, output({ qualitative: { run_id: null, status: 'error', progress: null, error: 'the list is too long' } })), 'Screener: 281 of 5,378 pass, sort revenue desc, qualitative run failed: the list is too long')
-})
-
-test('where the qualitative stage stands is one word, and a run asked for with no criteria is not "starting"', () => {
-  const criteria = [{ id: 'reshore', question: 'Does the company discuss reshoring?' }]
-  assert.equal(stageOf([], null), 'none')
-  assert.equal(stageOf(criteria, null), 'none')
-  // Asked for, but there is nothing to ask the filings: it will never start, and must not read as if it had.
-  assert.equal(stageOf([], {}), 'no_criteria')
-  assert.equal(stageOf(undefined, { status: 'running' }), 'no_criteria')
-  assert.equal(stageOf(criteria, {}), 'starting')
-  assert.equal(stageOf(criteria, { id: 'run_1', status: 'running' }), 'running')
-  assert.equal(stageOf(criteria, { id: 'run_1' }), 'running')
-  assert.equal(stageOf(criteria, { id: 'run_1', status: 'done' }), 'done')
-  assert.equal(stageOf(criteria, { status: 'error', error: 'over the limit' }), 'error')
-})
-
-test('who passed is the companies with a pass, by ticker: the rows of the table are only the list that was read', () => {
-  const run = readRun(META, [
-    { ...ROWS[0], ticker: 'AAA', verdict: 'pass' },
-    { ...ROWS[0], cik: 2, ticker: 'BBB', verdict: 'fail' },
-    { ...ROWS[0], cik: 3, ticker: null, verdict: 'pass' },
-    { ...ROWS[0], cik: 4, ticker: 'DDD', verdict: 'unverified' },
-  ])
-  assert.deepEqual(passedTickers(run), ['AAA'])
-  assert.deepEqual(verdictTickers(run, 'fail'), ['BBB'])
-  assert.deepEqual(passedTickers(null), [])
+  it('fills a step\'s bar from its counts, or from the progress it reports', () => {
+    const step = {
+      step_id: 'q', type: 'agent', op: null, label: 'Qualitative read', description: null, status: 'running' as const,
+      total: 100, succeeded: 25, failed: 5, running: 10, pending: 60, cancelled: 0, row_count: null, cost_usd: 0,
+      reused: false, started_at: null, finished_at: null,
+    }
+    assert.deepEqual(stepBar(step, null), { done: 0.25, active: 0.7, failed: 0.05 })
+    const search = { ...step, type: 'code', total: 1, succeeded: 0, failed: 0, running: 1, pending: 0 }
+    assert.deepEqual(stepBar(search, null), { done: 0, active: 1, failed: 0 })
+    assert.deepEqual(stepBar(search, { done: 25, total: 100 }), { done: 0.25, active: 0.75, failed: 0 })
+    assert.deepEqual(stepBar({ ...search, status: 'succeeded' }, null), { done: 1, active: 0, failed: 0 })
+  })
 })

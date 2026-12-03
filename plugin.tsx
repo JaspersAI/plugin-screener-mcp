@@ -2,155 +2,222 @@ import { defineConnection, definePlugin, defineSource, defineView } from '@jaspe
 import { z } from 'zod'
 import { INSTRUCTIONS } from './instructions'
 import { ScreenerView } from './ScreenerView'
-import { DEFAULT_COLUMNS, DEFAULT_SORT, MAX_COLUMNS, MAX_CRITERIA, OPS, summarize, VERDICTS } from './screener'
+import { summarize } from './screener'
 
-// The screener on the Jaspers screener MCP (screener-mcp), its own connection, screener-mcp/jaspers.
-// Five sources, one view. The schemas here are the contract with the orchestrator — what it may
-// set, and what it may read back — so the filters are the server's filter language exactly, in raw
-// units; which fields exist, and what each takes, is the server's to say (its guide), not ours.
-
-const Filter = z.object({
-  field: z.string().min(1),
-  op: z.enum(OPS),
-  /** between takes [low, high], in takes a list, is_null and not_null take none. Raw units. */
-  value: z.union([z.number(), z.string(), z.array(z.union([z.number(), z.string()]))]).optional(),
-})
-
-const Sort = z.object({ field: z.string().min(1), dir: z.enum(['asc', 'desc']) })
-
-/** A criterion of the qualitative stage: a question a reader of the filings can answer yes or no. The server's own shape. */
-const Criterion = z.object({
-  id: z.string().regex(/^[a-z0-9_]{1,40}$/),
-  question: z.string().min(5).max(500),
-})
-
-/**
- * The panel's qualitative run. Setting `run` to {} with `criteria` in place is all the orchestrator
- * does: the view starts the run over its list, follows it, and shows the verdicts. The fields are
- * the view's own bookkeeping.
- */
-const Run = z.object({
-  id: z.string().optional(),
-  status: z.enum(['running', 'done', 'error']).optional(),
-  error: z.string().optional(),
+const SortSchema = z.object({
+  column: z.string().min(1),
+  direction: z.enum(['asc', 'desc']),
 })
 
 const StateSchema = z.object({
-  /** Always the COMPLETE set, joined by AND. */
-  filters: z.array(Filter).default([]),
-  /** The user's own list of tickers, as the SEC writes them; empty for every company. */
-  tickers: z.array(z.string()).max(1000).default([]),
-  includeUnlisted: z.boolean().default(false),
-  sort: Sort.default(DEFAULT_SORT),
-  page: z.number().int().min(0).default(0),
-  /** Fields shown besides the ones filtered and sorted on. */
-  columns: z.array(z.string()).max(MAX_COLUMNS).default(DEFAULT_COLUMNS),
-  /** The server's session. The view writes it; leave it alone. */
+  /** Plain-English screening request or follow-up. Setting this submits to the Guide Agent and clears prompt. */
+  prompt: z.string().default(''),
+  /** Optional Tier 1 Guide Skill id activated alongside prompt. */
+  guideSkill: z.string().nullable().default(null),
+  /** Server session id owned by the view once created. */
   sessionId: z.string().nullable().default(null),
-  criteria: z.array(Criterion).max(MAX_CRITERIA).default([]),
-  run: Run.nullable().default(null),
-  /** Which verdicts the table shows once a run has results; empty for all. */
-  verdicts: z.array(z.enum(VERDICTS)).default([]),
-  /** The ticker whose evidence is open; empty for none. */
-  open: z.string().default(''),
+  /** Active revision id in the session. */
+  revisionId: z.string().nullable().default(null),
+  /** Active screen_run_id in the session. */
+  runId: z.string().nullable().default(null),
+  /** Optional prior screen_run_id to diff matched tickers against. */
+  diffAgainstRunId: z.string().nullable().default(null),
+  /** Optional Research Core step_id currently inspected in the table. */
+  inspectStepId: z.string().nullable().default(null),
+  /** Server-backed sort specification. */
+  sort: SortSchema.nullable().default(null),
+  /** Zero-based results page index. */
+  page: z.number().int().min(0).default(0),
+  /** Ticker whose Citation Pane is open; empty for none. */
+  openTicker: z.string().default(''),
+  /** Focused loc:v1 citation locator inside the open Citation Pane; empty for none. */
+  openLocator: z.string().default(''),
+  /** Whether the plan editor is collapsed. */
+  planShown: z.boolean().default(false),
 })
 
-const Progress = z.object({
-  total: z.number(),
-  queued: z.number(),
-  running: z.number(),
-  error: z.number(),
-  pass: z.number(),
-  fail: z.number(),
-  unclear: z.number(),
-  unverified: z.number(),
+const StepStatusSchema = z.enum(['pending', 'running', 'succeeded', 'partial', 'failed', 'cancelled'])
+const RunStatusSchema = z.enum(['submitting', 'queued', 'running', 'succeeded', 'partial', 'failed', 'cancelled'])
+
+const DiffSchema = z.object({
+  against_run_id: z.string(),
+  added_tickers: z.array(z.string()),
+  removed_tickers: z.array(z.string()),
+  retained_count: z.number().int(),
+})
+
+const OutputStepSchema = z.object({
+  id: z.string(),
+  op: z.string().nullable(),
+  label: z.string(),
+  status: StepStatusSchema,
+  row_count: z.number().int().nullable(),
+  reused: z.boolean(),
 })
 
 const OutputSchema = z.object({
   session_id: z.string().nullable(),
-  universe: z.number(),
-  count: z.number(),
-  /** matches: what the filter passes on its own. left: what remains after it and every one before it. */
-  applied_filters: z.array(Filter.extend({ matches: z.number(), left: z.number().optional() })),
+  revision_id: z.string().nullable(),
+  version: z.number().int().nullable(),
+  lifecycle_status: z.string().nullable(),
+  title: z.string(),
+  run_id: z.string().nullable(),
+  run_status: RunStatusSchema.nullable(),
+  matched_count: z.number().int().nullable(),
   tickers: z.array(z.string()),
-  unknown_tickers: z.array(z.string()),
-  sort: Sort,
-  qualitative_ready: z.boolean(),
-  qualitative_max: z.number(),
-  qualitative: z
-    .object({
-      run_id: z.string().nullable(),
-      status: z.string(),
-      progress: Progress.nullable(),
-      /** The run's first phase: no company is read before its companies' earnings calls are in. */
-      earnings_calls: z.object({ status: z.enum(['fetching', 'done', 'off']), done: z.number(), total: z.number() }).optional(),
-      passed: z.array(z.string()).optional(),
-      error: z.string().optional(),
-    })
-    .optional(),
-  open: z.string(),
+  columns: z.array(z.string()),
+  steps: z.array(OutputStepSchema),
+  diff: DiffSchema.nullable(),
+  reused_step_ids: z.array(z.string()),
+  activated_skills: z.array(z.string()),
+  inspect_step_id: z.string().nullable(),
+  open_ticker: z.string(),
+  last_reply: z.string(),
+  guide_status: z.enum(['idle', 'working']),
+  guide_step: z.string(),
+  error: z.string().nullable(),
 })
 
-// A call on a session is not a function of its arguments alone, since the session is on the server:
-// the rows of one call are never served to another.
-const screen = defineSource({
+const skills = defineSource({
   mcp: 'jaspers',
-  tool: 'screen_companies',
-  ttlMs: 0,
-  description:
-    'Screen US SEC registrants with filters {field, op, value} on any field of a company, narrowed over several calls in one session. Raw units: USD, fractions. With a screener element on screen, set its state instead.',
+  tool: 'screen_skills',
+  ttlMs: 300_000,
+  internal: true,
+  description: 'List available Tier 1 Guide Skills and Tier 2 Step Reader Skills.',
 })
 
+const session = defineSource({
+  mcp: 'jaspers',
+  tool: 'screen_session',
+  ttlMs: 0,
+  internal: true,
+  description: 'Restore a full screening session snapshot (revisions, runs, turns).',
+})
+
+// Only the view runs the Guide, from state.prompt: it starts a turn and follows the turn's events in the panel.
+// Offered to the orchestrator too, it was called beside the view and every request cost two Guide turns.
 const guide = defineSource({
   mcp: 'jaspers',
-  tool: 'get_guide',
-  ttlMs: 600_000,
-  description:
-    'How to read the screener\'s data. topic "fields": every field with its kind, unit and ops. "screening": the filter language with examples, and how the qualitative stage works. "overview": coverage, limits and freshness.',
+  tool: 'screen_guide',
+  ttlMs: 0,
+  internal: true,
+  description: 'Start a Screening Guide Agent turn; it answers at once with the running turn.',
 })
 
-const qualitativeStart = defineSource({
+const events = defineSource({
   mcp: 'jaspers',
-  tool: 'start_qualitative_screen',
-  description:
-    'Start the qualitative stage over a session\'s list: every company read against criteria in words, with verified quotes. Costs model calls per company. With a screener element on screen, set its state.criteria and state.run instead; it starts and follows the run itself.',
+  tool: 'screen_events',
+  ttlMs: 0,
+  internal: true,
+  description: "Read a session's events after a seq: what a running Guide turn does, step by step.",
 })
 
-const qualitative = defineSource({
+const inspectStep = defineSource({
   mcp: 'jaspers',
-  tool: 'get_qualitative_screen',
+  tool: 'screen_inspect_step',
+  ttlMs: 0,
+  internal: true,
+  description: 'Inspect intermediate step rows and metrics for a screen run.',
+})
+
+const edit = defineSource({
+  mcp: 'jaspers',
+  tool: 'screen_edit',
   ttlMs: 0,
   description:
-    'Progress and results of a qualitative run. With evidence: true (and tickers or verdicts set) each criterion lists the ids of its citations, and citations holds each quote once with its title and link.',
+    'Change a screen into a new revision, reusing the parent run’s unchanged steps: its draft, or its steps as a custom plan. ' +
+    'It is planned, not run: screen_run runs it.',
 })
 
-const company = defineSource({
+const run = defineSource({
   mcp: 'jaspers',
-  tool: 'get_company',
+  tool: 'screen_run',
+  ttlMs: 0,
   description:
-    'One company by ticker: identity, index membership, latest-fiscal-year fundamentals, price and market cap with valuation and technicals, institutional holders, insiders, newest filings.',
+    "Run a revision's plan on Research Core at once, within the account's budget; the panel shows each step as it runs.",
+})
+
+const runStatus = defineSource({
+  mcp: 'jaspers',
+  tool: 'screen_run_status',
+  ttlMs: 0,
+  internal: true,
+  description: 'Fetch non-blocking synced run status, revision state, and Research Core step progress.',
+})
+
+const results = defineSource({
+  mcp: 'jaspers',
+  tool: 'screen_results',
+  ttlMs: 0,
+  description: 'Retrieve cited result rows, sorting, paging, and optional run-to-run ticker diffs for a screen run.',
+})
+
+const cancel = defineSource({
+  mcp: 'jaspers',
+  tool: 'screen_cancel',
+  ttlMs: 0,
+  internal: true,
+  description: 'Cancel a screen run in progress on Research Core.',
+})
+
+const retry = defineSource({
+  mcp: 'jaspers',
+  tool: 'screen_retry',
+  ttlMs: 0,
+  internal: true,
+  description: 'Retry failed or partial items in a screen run on Research Core.',
+})
+
+const citation = defineSource({
+  mcp: 'jaspers',
+  tool: 'screen_citation',
+  ttlMs: 300_000,
+  description: 'Resolve a loc:v1 citation locator to its verified source passage with surrounding context.',
 })
 
 export default definePlugin({
   id: 'screener-mcp',
   connections: {
-    // The server signs its users in through Jaspers' Account: the terminal connects it on its own sign-in
-    // with Jaspers (before 0.4.0, on an OAuth flow of the connection's own, Authorize in Settings under
-    // Plugins) and sends the token as a bearer on every call. Nothing to paste, and nothing in the URL.
     jaspers: defineConnection({
-      url: 'https://s.jsprai.com/mcp',
+      url: 'https://screener-api.jsprai.com/mcp',
       auth: 'oauth',
-      tools: ['screen_companies', 'start_qualitative_screen', 'get_qualitative_screen', 'get_company', 'get_guide'],
+      tools: [
+        'screen_skills',
+        'screen_session',
+        'screen_guide',
+        'screen_events',
+        'screen_inspect_step',
+        'screen_edit',
+        'screen_run',
+        'screen_run_status',
+        'screen_results',
+        'screen_cancel',
+        'screen_retry',
+        'screen_citation',
+      ],
     }),
   },
-  sources: { screen, guide, 'qualitative-start': qualitativeStart, qualitative, company },
+  sources: {
+    skills,
+    session,
+    guide,
+    events,
+    'inspect-step': inspectStep,
+    edit,
+    run,
+    'run-status': runStatus,
+    results,
+    cancel,
+    retry,
+    citation,
+  },
   views: {
     screener: defineView(ScreenerView, {
       title: 'Screener',
       state: StateSchema,
       output: OutputSchema,
       instructions: INSTRUCTIONS,
-      renders: [screen],
+      renders: [guide, run],
       summarize: (state, output) => summarize(state, output),
     }),
   },

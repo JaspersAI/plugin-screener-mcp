@@ -1,1013 +1,1466 @@
-// The screener's pure half: what the panel's state means, what goes to the server and what its
-// answers hold, how a value reads and how a typed one is read back, and the text a model is given.
-// The server (screener-mcp) owns the fields: their names, kinds, units and ops come from its guide,
-// so there is no list of them here. No React and no SDK: it is imported by the view and read by the
-// tests, which run under Node on their own.
+// Pure domain types, MCP payload parsers, financial formatting, locator extraction, step labels,
+// and orchestrator output fitting for the Research Core Screener BFF plugin.
+// No React and no SDK imports: tested directly under Node's test runner.
 
-export type Kind = 'number' | 'text' | 'date' | 'list'
-/** How a number field reads: raw USD, a fraction shown as a percentage, a year, or a plain number. */
-export type Unit = 'usd' | 'fraction' | 'year' | 'number'
+export type RunStatus = 'submitting' | 'queued' | 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled'
 
-export const OPS = ['gt', 'gte', 'lt', 'lte', 'eq', 'ne', 'between', 'in', 'contains', 'is_null', 'not_null'] as const
-export type Op = (typeof OPS)[number]
+export type StepStatus = 'pending' | 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled'
 
-export const VERDICTS = ['pass', 'fail', 'unclear', 'unverified'] as const
-export type Verdict = (typeof VERDICTS)[number]
-
-/** One field a filter, a sort or a column may name, as the server's guide describes it. */
-export interface Field {
-  field: string
-  group: string
-  kind: Kind
-  unit: Unit | null
-  ops: Op[]
-  sortable: boolean
-  description: string
+export interface TurnRecord {
+  turn_id: string
+  session_id: string
+  role: string
+  status: string
+  message: string
+  user_message: string | null
+  activated_skills: string[]
+  created_revision_id: string | null
+  screen_run_id: string | null
+  error: string | null
+  created_at: string | null
+  finished_at: string | null
 }
 
-/** The server's filter language: raw units, joined by AND. */
-export interface Filter {
-  field: string
-  op: Op
-  value?: number | string | (number | string)[]
+export interface PlanStepInfo {
+  step_id: string
+  type: string
+  op: string | null
+  /** What the step does, as a person reads it. */
+  label: string
+  /** What it was asked, in its own words: an agent's question, a search's query. */
+  description: string | null
+  status: StepStatus
+  total: number
+  succeeded: number
+  failed: number
+  running: number
+  pending: number
+  cancelled: number
+  row_count: number | null
+  cost_usd: number
+  reused: boolean
+  started_at: string | null
+  finished_at: string | null
 }
 
-export interface Sort {
-  field: string
-  dir: 'asc' | 'desc'
+export interface RevisionRecord {
+  revision_id: string
+  session_id: string
+  version: number
+  parent_revision_id: string | null
+  lifecycle_status: string
+  draft_spec: Record<string, unknown> | null
+  grounded_spec: Record<string, unknown> | null
+  /** The Research Core plan the revision runs: its `steps` leave out the steps reused from the parent run. */
+  compiled_plan: Record<string, unknown> | null
+  /** Steps reused from the parent run, as `screen_edit` reports them; a stored revision does not carry them. */
+  reused_step_ids: string[]
+  created_at: string | null
+  updated_at: string | null
 }
 
-export interface Criterion {
-  id: string
-  question: string
+export interface RunRecord {
+  screen_run_id: string
+  session_id: string
+  revision_id: string
+  core_run_id: string | null
+  parent_core_run_id: string | null
+  status: RunStatus
+  matched_count: number | null
+  matched_tickers: string[]
+  spent_usd: number
+  error: string | null
+  created_at: string | null
+  finished_at: string | null
 }
 
-/** The qualitative run of this panel. Present with no id, it is a request to start one. */
-export interface Run {
-  id?: string
-  status?: 'running' | 'done' | 'error'
-  error?: string
+export interface SessionRecord {
+  session_id: string
+  title: string
+  as_of: string | null
+  latest_revision_id: string | null
+  created_at: string | null
+  updated_at: string | null
 }
 
-/** What the panel holds, and so what the orchestrator sets. */
+export interface SessionSnapshot {
+  session: SessionRecord | null
+  revisions: RevisionRecord[]
+  runs: RunRecord[]
+  turns: TurnRecord[]
+  last_event_seq: number
+}
+
+export interface GuideResponse {
+  session_id: string | null
+  reply: string
+  activated_skills: string[]
+  created_revision_id: string | null
+  screen_run_id: string | null
+  turn: TurnRecord | null
+}
+
+export interface TickerDiff {
+  against_run_id: string
+  added_tickers: string[]
+  removed_tickers: string[]
+  retained_count: number
+}
+
+export type RowData = Record<string, unknown>
+
+export interface ResultsPayload {
+  screen_run_id: string | null
+  run: RunRecord | null
+  report_status: number | null
+  total_rows: number
+  offset: number
+  limit: number
+  rows: RowData[]
+  citations: Record<string, unknown>[]
+  diff: TickerDiff | null
+}
+
+export interface RunStatusPayload {
+  screen_run_id: string | null
+  run: RunRecord | null
+  revision: RevisionRecord | null
+  steps: PlanStepInfo[]
+  rows: RowData[]
+  citations: Record<string, unknown>[]
+}
+
+export interface StepDetailPayload {
+  run_id: string | null
+  step_id: string | null
+  row_count: number
+  rows: RowData[]
+  /** What the step was asked to do, as a person reads it: a search's query, an agent's question. */
+  description: string | null
+  /** The companies an agent step reads, those being read first, then the latest finished. */
+  instances: StepInstance[]
+}
+
+/** One company an agent step reads, as the run reports it. */
+export interface StepInstance {
+  key: string
+  company: string
+  status: string
+  /** The agent's note on its answer, or why the read failed. */
+  note: string | null
+  cost_usd: number
+  tool_calls: number
+  last_tool: string | null
+  started_at: string | null
+  finished_at: string | null
+}
+
+export interface CitationPassage {
+  locator: string
+  kind: string | null
+  title: string
+  form_type: string | null
+  filed_date: string | null
+  company: string | null
+  source_url: string | null
+  before: string
+  quote: string
+  after: string
+}
+
+export interface RowLocator {
+  column: string
+  locator: string
+}
+
+export interface SortSpec {
+  column: string
+  direction: 'asc' | 'desc'
+}
+
 export interface State {
-  filters: Filter[]
-  /** The user's own list; empty for every company. */
-  tickers: string[]
-  includeUnlisted: boolean
-  sort: Sort
-  page: number
-  columns: string[]
-  /** The server's session, written by the view from its first answer. */
+  prompt: string
+  guideSkill: string | null
   sessionId: string | null
-  criteria: Criterion[]
-  run: Run | null
-  /** Which verdicts the table shows once a run has results; empty for all. */
-  verdicts: Verdict[]
-  /** The ticker whose evidence is open; empty for none. */
-  open: string
+  revisionId: string | null
+  runId: string | null
+  diffAgainstRunId: string | null
+  inspectStepId: string | null
+  sort: SortSpec | null
+  page: number
+  openTicker: string
+  openLocator: string
+  planShown: boolean
 }
 
-export const DEFAULT_SORT: Sort = { field: 'revenue', dir: 'desc' }
-
-/** The columns a new screener shows. The fields filtered and sorted on are shown whatever this says. */
-export const DEFAULT_COLUMNS = [
-  'market_cap',
-  'price',
-  'revenue',
-  'revenue_growth_yoy',
-  'gross_margin',
-  'operating_margin',
-  'net_margin',
-  'net_income',
-  'free_cash_flow',
-  'roe',
-  'debt_to_equity',
-  'insider_net_buy_value_6m',
-  'inst_holders',
-  'fiscal_year',
-]
-
-/** What the server allows in one run, for the editor to stop at. */
-export const MAX_CRITERIA = 8
-/** The most columns the panel's state takes. */
-export const MAX_COLUMNS = 40
-
-// The guide's field rows.
-
-const KINDS: Kind[] = ['number', 'text', 'date', 'list']
-const UNITS: Unit[] = ['usd', 'fraction', 'year', 'number']
-
-/** The rows of get_guide("fields"), read leniently: a row that names no field is dropped, a number field with no unit is a plain number. */
-export function readFields(rows: Record<string, unknown>[] | undefined): Field[] {
-  const fields: Field[] = []
-  for (const row of rows ?? []) {
-    if (typeof row.field !== 'string' || !row.field) continue
-    const kind = KINDS.includes(row.kind as Kind) ? (row.kind as Kind) : 'number'
-    const unit = UNITS.includes(row.unit as Unit) ? (row.unit as Unit) : kind === 'number' ? 'number' : null
-    fields.push({
-      field: row.field,
-      group: typeof row.group === 'string' ? row.group : '',
-      kind,
-      unit,
-      ops: Array.isArray(row.ops) ? row.ops.filter((op): op is Op => OPS.includes(op as Op)) : [],
-      sortable: typeof row.sortable === 'boolean' ? row.sortable : kind !== 'list',
-      description: typeof row.description === 'string' ? row.description : '',
-    })
-  }
-  return fields
+export interface OutputStep {
+  id: string
+  /** The step's code op, or `agent`. */
+  op: string | null
+  label: string
+  status: StepStatus
+  row_count: number | null
+  reused: boolean
 }
 
-/** The fields by group, in the guide's order. */
-export function groupFields(fields: Field[]): [string, Field[]][] {
-  const groups = new Map<string, Field[]>()
-  for (const field of fields) groups.set(field.group, [...(groups.get(field.group) ?? []), field])
-  return [...groups.entries()]
+export interface Output {
+  session_id: string | null
+  revision_id: string | null
+  version: number | null
+  lifecycle_status: string | null
+  title: string
+  run_id: string | null
+  run_status: RunStatus | null
+  matched_count: number | null
+  tickers: string[]
+  columns: string[]
+  /** The plan's steps in order, each with its live status as the run reports it. */
+  steps: OutputStep[]
+  diff: TickerDiff | null
+  reused_step_ids: string[]
+  activated_skills: string[]
+  inspect_step_id: string | null
+  open_ticker: string
+  last_reply: string
+  /** 'working' while a Guide turn runs; it takes a minute or more and reports each step in the panel. */
+  guide_status: 'idle' | 'working'
+  /** The latest thing the working Guide reported, for the orchestrator; '' when idle. */
+  guide_step: string
+  error: string | null
 }
 
-/** Parts of a field's name that do not read as words. */
-const WORDS: Record<string, string> = {
-  yoy: 'YoY',
-  cagr: 'CAGR',
-  roe: 'ROE',
-  roa: 'ROA',
-  eps: 'EPS',
-  fcf: 'FCF',
-  ocf: 'OCF',
-  sga: 'SG&A',
-  rnd: 'R&D',
-  ebitda: 'EBITDA',
-  sic: 'SIC',
-  cik: 'CIK',
-  hq: 'HQ',
-  lt: 'LT',
-  st: 'ST',
-  wa: 'avg',
-  inst: 'Inst.',
-  pct: '%',
-  '3y': '3Y',
+export type SourceResultLike =
+  | { kind: 'dataset'; datasetId?: string; rowCount?: number; meta: Record<string, unknown> }
+  | { kind: 'text'; resultId?: string; text: string }
+
+const RUN_STATUSES: ReadonlySet<string> = new Set([
+  'submitting',
+  'queued',
+  'running',
+  'succeeded',
+  'partial',
+  'failed',
+  'cancelled',
+])
+
+const ACTIVE_RUN_STATUSES: ReadonlySet<RunStatus> = new Set(['submitting', 'queued', 'running'])
+const TERMINAL_RUN_STATUSES: ReadonlySet<RunStatus> = new Set(['succeeded', 'partial', 'failed', 'cancelled'])
+
+export function isActiveRunStatus(status: RunStatus | null | undefined): boolean {
+  return status != null && ACTIVE_RUN_STATUSES.has(status)
 }
 
-/** A field's name as a column header and a chip say it: revenue_growth_yoy is "Revenue growth YoY". */
-export function fieldLabel(field: string): string {
-  const words = field.split('_').map((word) => WORDS[word] ?? word)
-  const first = words[0] ?? ''
-  // A word that was replaced is already written the way it reads; any other opens with a capital.
-  if (first === field.split('_')[0]) words[0] = first.charAt(0).toUpperCase() + first.slice(1)
-  return words.join(' ')
+export function isTerminalRunStatus(status: RunStatus | null | undefined): boolean {
+  return status != null && TERMINAL_RUN_STATUSES.has(status)
 }
-
-/** What every row carries whatever is asked for. Naming one as a column says nothing, so none is drawn twice and none is sent. */
-const IDENTITY = new Set(['cik', 'name', 'ticker', 'tickers', 'sic_description'])
-
-/** The columns the table draws after the company: the fields filtered on, the sort, then the ones asked for — the server's own rule. */
-export function shownColumns(filters: Filter[], sort: Sort, columns: string[]): string[] {
-  return [...new Set([...filters.map((f) => f.field), sort.field, ...columns])].filter((field) => !IDENTITY.has(field))
-}
-
-// Formatting. A cell says a number the way a screener does (B, M, K); a chip and the dialog say a
-// threshold in the unit the user types it in, so what is typed and what is shown agree.
-
-/** A number with K, M, B or T behind it when that says it exactly, so what is shown reads back as the same value. */
-function scaled(value: number, thousands: boolean): string {
-  const a = Math.abs(value)
-  const sign = value < 0 ? '-' : ''
-  for (const [suffix, scale] of SCALES) {
-    if (a < scale || (suffix === 'K' && !thousands)) continue
-    const short = String(clean(a / scale))
-    if (short.length <= 7) return `${sign}${short}${suffix}`
-    break
-  }
-  return `${sign}${clean(a)}`
-}
-
-const SCALES: [string, number][] = [
-  ['T', 1e12],
-  ['B', 1e9],
-  ['M', 1e6],
-  ['K', 1e3],
-]
-
-function money(value: number): string {
-  const a = Math.abs(value)
-  const sign = value < 0 ? '-' : ''
-  if (a >= 1e12) return `${sign}$${(a / 1e12).toFixed(2)}T`
-  if (a >= 1e9) return `${sign}$${(a / 1e9).toFixed(2)}B`
-  if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(1)}M`
-  if (a >= 1e3) return `${sign}$${(a / 1e3).toFixed(0)}K`
-  return `${sign}$${a.toFixed(2)}`
-}
-
-function plain(value: number): string {
-  const a = Math.abs(value)
-  if (a >= 1e9) return `${(value / 1e9).toFixed(2)}B`
-  if (a >= 1e6) return `${(value / 1e6).toFixed(1)}M`
-  if (Number.isInteger(value)) return value.toLocaleString('en-US')
-  return value.toFixed(2)
-}
-
-/** What one cell says. A value the company never reported is a dash, not a zero. */
-export function cellText(value: unknown, field?: Pick<Field, 'kind' | 'unit'>): string {
-  if (value === null || value === undefined) return '—'
-  if (Array.isArray(value)) return value.length > 0 ? value.join(' ') : '—'
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) return '—'
-    if (field?.unit === 'usd') return money(value)
-    if (field?.unit === 'fraction') return `${(value * 100).toFixed(1)}%`
-    if (field?.unit === 'year') return String(value)
-    return plain(value)
-  }
-  return String(value)
-}
-
-/** Growth and returns read faster with a sign on them; nothing else is coloured. */
-export function signOf(field: string, value: unknown): 'up' | 'down' | null {
-  if (!/growth|cagr|change|^ro[ae]$/.test(field)) return null
-  if (typeof value !== 'number' || !Number.isFinite(value) || value === 0) return null
-  return value > 0 ? 'up' : 'down'
-}
-
-/** What the dialog writes beside a value, so the user knows what the number they type means. */
-export function unitHint(field: Pick<Field, 'kind' | 'unit'>): string {
-  if (field.kind === 'date') return 'YYYY-MM-DD'
-  if (field.kind !== 'number') return ''
-  if (field.unit === 'usd') return '$, with K M B'
-  if (field.unit === 'fraction') return '%'
-  if (field.unit === 'year') return 'year'
-  return 'K M B allowed'
-}
-
-const SCALE: Record<string, number> = { k: 1e3, m: 1e6, b: 1e9, t: 1e12 }
 
 /**
- * A value as the user types it, in the server's raw units, or null when it cannot be read: "500M" and
- * "$2B" are dollars, "20" on a fraction is 0.2, a date is ISO. Text is taken as it is.
+ * Decodes either a Terminal `dataset` RunResult (meta + rows) or a `text` RunResult (JSON string)
+ * into a single plain object payload.
  */
-export function parseValue(text: string, field: Pick<Field, 'kind' | 'unit'>): number | string | null {
-  const typed = text.trim()
-  if (!typed) return null
-  if (field.kind === 'date') return /^\d{4}-\d{2}-\d{2}$/.test(typed) ? typed : null
-  if (field.kind !== 'number') return typed
-  if (field.unit === 'year') return /^\d{4}$/.test(typed) ? Number(typed) : null
-  const match = /^(-)?\s*\$?\s*(-)?\s*(\d[\d,]*\.?\d*|\.\d+)\s*([kmbt])?\s*(%)?$/i.exec(typed)
-  if (!match) return null
-  const number = Number(match[3]!.replace(/,/g, ''))
-  if (!Number.isFinite(number)) return null
-  const fraction = field.unit === 'fraction'
-  // A percent sign belongs on a fraction and a scale does not; anywhere else it is the other way round.
-  if (fraction ? match[4] : match[5]) return null
-  const signed = match[1] || match[2] ? -number : number
-  return clean(fraction ? signed / 100 : signed * (SCALE[match[4]?.toLowerCase() ?? ''] ?? 1))
-}
-
-/** A raw value as the user would type it, so a filter reads in the dialog the way it was entered. */
-export function valueText(raw: number | string, field: Pick<Field, 'kind' | 'unit'> | undefined): string {
-  if (typeof raw !== 'number') return raw
-  if (field?.unit === 'fraction') return `${clean(raw * 100)}%`
-  if (field?.unit === 'year') return String(raw)
-  if (field?.unit === 'usd') return raw < 0 ? `-$${scaled(-raw, true)}` : `$${scaled(raw, true)}`
-  return scaled(raw, false)
-}
-
-const OP_TEXT: Record<Op, string> = {
-  gt: '>',
-  gte: '≥',
-  lt: '<',
-  lte: '≤',
-  eq: '=',
-  ne: '≠',
-  between: 'between',
-  in: 'in',
-  contains: 'contains',
-  is_null: 'is empty',
-  not_null: 'has a value',
-}
-
-/** An op as the dialog's list and a chip say it. */
-export function opText(op: Op): string {
-  return OP_TEXT[op]
-}
-
-/** One filter in words: "Revenue ≥ $500M", "Gross margin 20% to 40%", "HQ state in TX, FL". */
-export function filterText(filter: Filter, field: Pick<Field, 'kind' | 'unit'> | undefined): string {
-  const label = fieldLabel(filter.field)
-  const say = (value: number | string): string =>
-    typeof value === 'string' && field?.kind !== 'date' ? `"${value}"` : valueText(value, field)
-  const { op, value } = filter
-  if (op === 'is_null' || op === 'not_null') return `${label} ${OP_TEXT[op]}`
-  if (op === 'between' && Array.isArray(value) && value.length === 2) return `${label} ${say(value[0]!)} to ${say(value[1]!)}`
-  if (Array.isArray(value)) return `${label} ${OP_TEXT[op]} ${value.map((v) => valueText(v, field)).join(', ')}`
-  return `${label} ${OP_TEXT[op]} ${value === undefined ? '?' : say(value)}`
-}
-
-/** A filter as the dialog edits it: what was typed, not yet read. */
-export interface Draft {
-  field: string
-  op: Op
-  a: string
-  b: string
-}
-
-export function toDraft(filter: Filter, field: Pick<Field, 'kind' | 'unit'> | undefined): Draft {
-  const { value } = filter
-  const text = (v: number | string | undefined): string => (v === undefined ? '' : valueText(v, field))
-  if (filter.op === 'between' && Array.isArray(value)) return { field: filter.field, op: filter.op, a: text(value[0]), b: text(value[1]) }
-  if (Array.isArray(value)) return { field: filter.field, op: filter.op, a: value.map(text).join(', '), b: '' }
-  return { field: filter.field, op: filter.op, a: text(value), b: '' }
-}
-
-/** The filter a draft says, or a sentence about what is wrong with it. */
-export function fromDraft(draft: Draft, field: Field | undefined): { filter: Filter } | { error: string } {
-  if (!field) return { error: 'Pick a field.' }
-  if (!field.ops.includes(draft.op)) return { error: `${fieldLabel(field.field)} takes ${field.ops.map(opText).join(', ')}.` }
-  const base = { field: field.field, op: draft.op }
-  if (draft.op === 'is_null' || draft.op === 'not_null') return { filter: base }
-  const hint = unitHint(field)
-  const wrong = (text: string): { error: string } => ({ error: `Cannot read "${text}"${hint ? ` (${hint})` : ''}.` })
-  if (draft.op === 'between') {
-    const low = parseValue(draft.a, field)
-    const high = parseValue(draft.b, field)
-    if (low === null) return wrong(draft.a)
-    if (high === null) return wrong(draft.b)
-    return { filter: { ...base, value: [low, high] } }
+export function parseRunResult(result: SourceResultLike, rows?: RowData[]): Record<string, unknown> {
+  if (result.kind === 'dataset') {
+    const meta = isRecord(result.meta) ? result.meta : {}
+    const resolvedRows = Array.isArray(rows) ? rows : Array.isArray(meta.rows) ? meta.rows.filter(isRecord) : []
+    return { ...meta, rows: resolvedRows }
   }
-  // A list field is asked "any of", whatever the op's name: the server takes a list there.
-  if (draft.op === 'in') {
-    const parts = draft.a.split(',').map((part) => part.trim()).filter(Boolean)
-    if (parts.length === 0) return { error: 'Give at least one value, separated by commas.' }
-    const values: (number | string)[] = []
-    for (const part of parts) {
-      const value = parseValue(part, field)
-      if (value === null) return wrong(part)
-      values.push(value)
+  return parseJsonObject(result.text)
+}
+
+export function parseTurnRecord(raw: unknown): TurnRecord | null {
+  if (!isRecord(raw)) return null
+  const turnId = str(raw.turn_id)
+  if (!turnId) return null
+  const meta = isRecord(raw.metadata) ? raw.metadata : {}
+  return {
+    turn_id: turnId,
+    session_id: str(raw.session_id) ?? '',
+    role: str(raw.role) ?? 'assistant',
+    status: str(raw.status) ?? 'completed',
+    message: typeof raw.message === 'string' ? raw.message : '',
+    user_message: str(meta.user_message) ?? (raw.role === 'user' ? str(raw.message) : null),
+    activated_skills: strArray(raw.activated_skills),
+    created_revision_id: str(meta.created_revision_id),
+    screen_run_id: str(meta.screen_run_id),
+    error: str(meta.error),
+    created_at: str(raw.created_at),
+    finished_at: str(raw.finished_at),
+  }
+}
+
+export function parseRevisionRecord(raw: unknown): RevisionRecord | null {
+  if (!isRecord(raw)) return null
+  const revisionId = str(raw.revision_id)
+  if (!revisionId) return null
+  return {
+    revision_id: revisionId,
+    session_id: str(raw.session_id) ?? '',
+    version: Math.max(1, Math.round(num(raw.version) ?? 1)),
+    parent_revision_id: str(raw.parent_revision_id),
+    lifecycle_status: str(raw.lifecycle_status) ?? 'grounded',
+    draft_spec: isRecord(raw.draft_spec) ? raw.draft_spec : null,
+    grounded_spec: isRecord(raw.grounded_spec) ? raw.grounded_spec : null,
+    compiled_plan: isRecord(raw.compiled_plan) ? raw.compiled_plan : null,
+    reused_step_ids: strArray(raw.reused_step_ids),
+    created_at: str(raw.created_at),
+    updated_at: str(raw.updated_at),
+  }
+}
+
+export function parseRunRecord(raw: unknown): RunRecord | null {
+  if (!isRecord(raw)) return null
+  const screenRunId = str(raw.screen_run_id)
+  if (!screenRunId) return null
+  const rawStatus = str(raw.status)?.toLowerCase() ?? 'queued'
+  const normalized = rawStatus === 'completed' ? 'succeeded' : rawStatus
+  const status: RunStatus = RUN_STATUSES.has(normalized) ? (normalized as RunStatus) : 'running'
+  return {
+    screen_run_id: screenRunId,
+    session_id: str(raw.session_id) ?? '',
+    revision_id: str(raw.revision_id) ?? '',
+    core_run_id: str(raw.core_run_id),
+    parent_core_run_id: str(raw.parent_core_run_id),
+    status,
+    matched_count: num(raw.matched_count) !== null ? Math.round(num(raw.matched_count)!) : null,
+    matched_tickers: strArray(raw.matched_tickers),
+    spent_usd: Math.max(0, num(raw.spent_usd) ?? 0),
+    error: str(raw.error),
+    created_at: str(raw.created_at),
+    finished_at: str(raw.finished_at),
+  }
+}
+
+export function parseSessionRecord(raw: unknown): SessionRecord | null {
+  if (!isRecord(raw)) return null
+  const sessionId = str(raw.session_id)
+  if (!sessionId) return null
+  return {
+    session_id: sessionId,
+    title: str(raw.title) ?? '',
+    as_of: str(raw.as_of),
+    latest_revision_id: str(raw.latest_revision_id),
+    created_at: str(raw.created_at),
+    updated_at: str(raw.updated_at),
+  }
+}
+
+export function parseSessionSnapshot(raw: Record<string, unknown>): SessionSnapshot {
+  const revisions = (Array.isArray(raw.revisions) ? raw.revisions : [])
+    .map(parseRevisionRecord)
+    .filter((item): item is RevisionRecord => item !== null)
+  const runs = (Array.isArray(raw.runs) ? raw.runs : [])
+    .map(parseRunRecord)
+    .filter((item): item is RunRecord => item !== null)
+  const turns = (Array.isArray(raw.turns) ? raw.turns : [])
+    .map(parseTurnRecord)
+    .filter((item): item is TurnRecord => item !== null)
+  return {
+    session: parseSessionRecord(raw.session),
+    revisions,
+    runs,
+    turns,
+    last_event_seq: Math.max(0, Math.round(num(raw.last_event_seq) ?? 0)),
+  }
+}
+
+/** One entry of a session's event log, as `screen_events` answers it. */
+export interface SessionEvent {
+  seq: number
+  kind: string
+  payload: Record<string, unknown>
+  /** When it was recorded, as an ISO time. */
+  at?: string | null
+}
+
+export function parseSessionEvents(raw: Record<string, unknown>): SessionEvent[] {
+  const events: SessionEvent[] = []
+  for (const item of Array.isArray(raw.events) ? raw.events : []) {
+    if (!isRecord(item)) continue
+    const seq = num(item.seq)
+    const kind = str(item.event_kind)
+    if (seq === null || !kind) continue
+    events.push({ seq, kind, payload: isRecord(item.payload) ? item.payload : {}, at: str(item.created_at) })
+  }
+  return events.sort((a, b) => a.seq - b.seq)
+}
+
+/**
+ * A line of what the Guide did. `thinking` marks a model round begun, worth showing only while it is the latest;
+ * `reply` is what the Guide said when it was done.
+ */
+export interface GuideStep {
+  seq: number
+  kind: 'thinking' | 'thought' | 'step' | 'error' | 'reply'
+  text: string
+  /** When it happened, as an ISO time. */
+  at: string | null
+}
+
+const GUIDE_TOOL_LINES: Record<string, (args: Record<string, unknown>) => string | null> = {
+  list_guide_skills: () => 'Reading the guide skills',
+  load_guide_skill: () => null, // skill_activated says it, with the skill
+  plan_and_run: () => 'Planning the screen',
+}
+
+/**
+ * What one session event says the Guide did, as a person reads it; null for an event that adds nothing to read.
+ * The run it starts is not among them: its steps say what they do themselves.
+ */
+export function guideStep(event: SessionEvent): GuideStep | null {
+  const { seq, kind, payload } = event
+  const line = (stepKind: GuideStep['kind'], text: string | null): GuideStep | null =>
+    text ? { seq, kind: stepKind, text, at: event.at ?? null } : null
+  switch (kind) {
+    case 'guide_thinking':
+      return line('thinking', 'Thinking')
+    case 'guide_thought':
+      return line('thought', str(payload.text))
+    case 'plan_note':
+      return line('step', str(payload.text))
+    case 'skill_activated':
+      return line('step', str(payload.skill_id) ? `Using the ${str(payload.skill_id)} skill` : null)
+    case 'tool_called': {
+      const tool = str(payload.tool) ?? ''
+      const describe = GUIDE_TOOL_LINES[tool]
+      return line('step', describe ? describe(isRecord(payload.args) ? payload.args : {}) : tool || null)
     }
-    return { filter: { ...base, value: values } }
-  }
-  if (draft.op === 'contains') return draft.a.trim() ? { filter: { ...base, value: draft.a.trim() } } : { error: 'Give the text to look for.' }
-  const value = parseValue(draft.a, field)
-  return value === null ? wrong(draft.a) : { filter: { ...base, value } }
-}
-
-/** Tickers as typed, as the SEC writes them: upper case, once each, split on commas, spaces and lines. */
-export function readTickers(text: string): string[] {
-  return [...new Set(text.split(/[\s,;]+/).map((t) => t.trim().toUpperCase()).filter(Boolean))]
-}
-
-// The screen: what one call sends, and what its answer holds.
-
-/** What the server's session holds, as its last answer said it. */
-export interface Echo {
-  sessionId: string
-  filters: Filter[]
-  tickers: string[]
-  includeUnlisted: boolean
-}
-
-/** A company a filter removed, as the server names it: its ticker and name, and the value of the filter's field that did not pass. */
-export interface Removed {
-  ticker: string | null
-  name: string | null
-  value: unknown
-}
-
-/** A filter as the server applied it, with what the answer says of it. */
-export interface Applied extends Filter {
-  /** Companies of the universe that pass it on its own. */
-  matches: number
-  /** Companies left after it and every filter before it; null from a server that does not say. */
-  left: number | null
-  /** The first companies, in the table's order, that it removed from those left before it; null from a server that does not name them. */
-  removed: Removed[] | null
-}
-
-/** A screen_companies answer without its rows: the dataset's meta, read leniently. */
-export interface Screen {
-  sessionId: string | null
-  universe: number
-  count: number
-  countBefore: number | null
-  applied: Applied[]
-  tickers: string[]
-  unknownTickers: string[]
-  includeUnlisted: boolean
-  ready: boolean
-  max: number
-}
-
-export function readScreen(meta: Record<string, unknown>): Screen | null {
-  if (typeof meta.count !== 'number') return null
-  const applied = Array.isArray(meta.applied_filters) ? meta.applied_filters.filter(isRecord) : []
-  return {
-    sessionId: typeof meta.session_id === 'string' ? meta.session_id : null,
-    universe: number(meta.universe),
-    count: meta.count,
-    countBefore: typeof meta.count_before === 'number' ? meta.count_before : null,
-    applied: applied
-      .filter((f) => typeof f.field === 'string' && OPS.includes(f.op as Op))
-      .map((f) => ({
-        field: f.field as string,
-        op: f.op as Op,
-        ...(f.value === undefined || f.value === null ? {} : { value: f.value as Filter['value'] }),
-        matches: number(f.matches),
-        left: typeof f.left === 'number' ? f.left : null,
-        removed: Array.isArray(f.removed) ? f.removed.filter(isRecord).map(readRemoved) : null,
-      })),
-    tickers: strings(meta.tickers),
-    unknownTickers: strings(meta.unknown_tickers),
-    includeUnlisted: meta.include_unlisted === true,
-    ready: meta.qualitative_ready === true,
-    max: number(meta.qualitative_max),
+    case 'guide_tool_error':
+      return line('error', `${str(payload.tool) ?? 'A tool'} failed: ${str(payload.error) ?? 'unknown error'}`)
+    case 'assistant_delta':
+      return line('reply', str(payload.text))
+    default:
+      return null
   }
 }
 
-function readRemoved(company: Record<string, unknown>): Removed {
-  return {
-    ticker: typeof company.ticker === 'string' ? company.ticker : null,
-    name: typeof company.name === 'string' ? company.name : null,
-    value: company.value ?? null,
-  }
+/** What is known so far of one Guide turn, from its session's events. */
+export interface TurnFollow {
+  turnId: string
+  /** The last event seq read; the next read asks for events after it. */
+  cursor: number
+  started: boolean
+  steps: GuideStep[]
+  /** The run the turn started, and its revision: the panel shows it at once, while the turn goes on. */
+  run: { screenRunId: string; revisionId: string | null } | null
+  ended: 'completed' | 'failed' | null
+  error: string | null
 }
 
-export function echoOf(screen: Screen): Echo | null {
-  if (!screen.sessionId) return null
-  return {
-    sessionId: screen.sessionId,
-    // The filter, and nothing the answer said about it.
-    filters: screen.applied.map(({ field, op, value }) => (value === undefined ? { field, op } : { field, op, value })),
-    tickers: screen.tickers,
-    includeUnlisted: screen.includeUnlisted,
-  }
+/** `cursor` is a seq known to be before the turn began: its events are all read after it. */
+export function newTurnFollow(turnId: string, cursor = 0): TurnFollow {
+  return { turnId, cursor, started: false, steps: [], run: null, ended: null, error: null }
 }
 
-type Listed = Pick<State, 'filters' | 'tickers' | 'includeUnlisted'>
+/**
+ * Folds a page of session events into `follow`. Steps count from the turn's own `turn_started`, so events of
+ * earlier turns in the session are passed over; it ends at `turn_completed` or `turn_failed` naming the turn.
+ */
+export function followTurn(follow: TurnFollow, events: readonly SessionEvent[]): TurnFollow {
+  let next = follow
+  for (const event of events) {
+    if (event.seq <= next.cursor || next.ended) continue
+    next = { ...next, cursor: event.seq }
+    const ofThisTurn = event.payload.turn_id === next.turnId
+    if (ofThisTurn && (event.kind === 'turn_completed' || event.kind === 'turn_failed')) {
+      next = {
+        ...next,
+        ended: event.kind === 'turn_completed' ? 'completed' : 'failed',
+        error:
+          event.kind === 'turn_failed' ? (str(event.payload.error) ?? 'The Guide stopped before it finished.') : null,
+      }
+      continue
+    }
+    if (!next.started) {
+      if (ofThisTurn && event.kind === 'turn_started') next = { ...next, started: true }
+      continue
+    }
+    const screenRunId = event.kind === 'run_started' ? str(event.payload.screen_run_id) : null
+    if (screenRunId) next = { ...next, run: { screenRunId, revisionId: str(event.payload.revision_id) } }
+    const step = guideStep(event)
+    if (step) next = { ...next, steps: [...next.steps, step] }
+  }
+  return next
+}
 
-/** Whether the server's session holds the list this state asks for. A run freezes the session's list, so it waits for this. */
-export function inSync(state: Listed & { sessionId: string | null }, echo: Echo | null): boolean {
-  return (
-    echo !== null &&
-    echo.sessionId === state.sessionId &&
-    same(echo.filters.map(parts), state.filters.map(parts)) &&
-    same(echo.tickers, readTickers(state.tickers.join(' '))) &&
-    echo.includeUnlisted === state.includeUnlisted
+const RUN_LIFECYCLE_EVENTS: ReadonlySet<string> = new Set([
+  'run_started',
+  'run_completed',
+  'run_failed',
+  'run_partial',
+  'run_cancelled',
+])
+
+/** Whether `kind` starts or ends a run, so the session snapshot (its runs, its revisions' statuses) is read again. */
+export function isRunLifecycleEvent(kind: string): boolean {
+  return RUN_LIFECYCLE_EVENTS.has(kind)
+}
+
+/** Whether any of `events` says something new of run `screenRunId`: a Core event of it, or its start or end. */
+export function eventsTouchRun(events: readonly SessionEvent[], screenRunId: string | null): boolean {
+  if (!screenRunId) return false
+  return events.some(
+    (event) =>
+      (event.kind.startsWith('core_') || isRunLifecycleEvent(event.kind)) &&
+      event.payload.screen_run_id === screenRunId,
   )
 }
 
-/** How many of the companies each filter removes the server is asked to name: what one row of the funnel has room for. */
-export const REMOVED_NAMES = 8
+/** The latest step worth naming, for the orchestrator: a reasoning summary or an action, not a bare "Thinking". */
+export function latestGuideLine(steps: readonly GuideStep[]): string {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (steps[i].kind !== 'thinking' && steps[i].kind !== 'reply') return steps[i].text
+  }
+  return steps.length > 0 ? 'Thinking' : 'Starting'
+}
 
-/**
- * What one screen_companies call sends. The list (filters, include_unlisted) goes whole when the
- * session does not hold it yet, and is left out when only the sort, the page or the columns moved:
- * to the server a call that names the list is a change of it, and one that does not is a read.
- * No tickers leave the view unless the user has a list of their own: they go as the server's
- * tickers parameter, an empty one only to clear a list the session still holds, and never as a column.
- * Every call asks whom each filter removed, since the funnel is drawn from whichever answer is on screen.
- */
-export function screenArgs(
-  state: Listed & Pick<State, 'sort' | 'page' | 'columns' | 'sessionId'>,
-  echo: Echo | null,
-  pageSize: number,
-): Record<string, unknown> {
-  const columns = state.columns.filter((field) => !IDENTITY.has(field))
-  const read = { sort: state.sort, columns, limit: pageSize, offset: state.page * pageSize, removed_names: REMOVED_NAMES }
-  if (inSync(state, echo)) return { session_id: state.sessionId, ...read }
-  // Left out, the session's list stays, and a new session has none: [] is only how a list is taken back.
-  const held = (echo?.tickers.length ?? 0) > 0
+export function parseGuideResponse(raw: Record<string, unknown>): GuideResponse {
   return {
-    ...(state.sessionId ? { session_id: state.sessionId } : {}),
-    filters: state.filters,
-    ...(state.tickers.length > 0 ? { tickers: state.tickers } : held ? { tickers: [] } : {}),
-    include_unlisted: state.includeUnlisted,
-    ...read,
+    session_id: str(raw.session_id),
+    reply: typeof raw.reply === 'string' ? raw.reply : '',
+    activated_skills: strArray(raw.activated_skills),
+    created_revision_id: str(raw.created_revision_id),
+    screen_run_id: str(raw.screen_run_id),
+    turn: parseTurnRecord(raw.turn),
   }
 }
 
-// The funnel: the universe, then what each filter did to the list in its turn.
-
-/** What the answer on screen says of one row of the funnel. */
-export interface FunnelAnswer {
-  /** Companies left after the row; null where the server does not say. */
-  left: number | null
-  /** How many of those the row before it left the row removed. */
-  out: number | null
-  /** Companies of the universe that pass the row's filter on its own; null for the universe. */
-  matches: number | null
-  /** The first of the companies removed, in the table's order; null where the server does not name them. */
-  removed: Removed[] | null
+export function parsePlanSteps(rawSteps: unknown, reusedStepIds: readonly string[] = []): PlanStepInfo[] {
+  if (!Array.isArray(rawSteps)) return []
+  const reusedSet = new Set(reusedStepIds)
+  const steps: PlanStepInfo[] = []
+  for (const item of rawSteps) {
+    if (!isRecord(item)) continue
+    const stepObj = isRecord(item.step) ? item.step : item
+    const progressObj = isRecord(item.progress) ? item.progress : item
+    const stepId = str(stepObj.id) ?? str(progressObj.step_id) ?? str(item.step_id) ?? str(item.id)
+    if (!stepId) continue
+    const type = str(stepObj.type) ?? 'code'
+    const op = str(stepObj.op)
+    const label = stepLabel({ step_id: stepId, op, type })
+    const total = Math.max(0, Math.round(num(progressObj.total) ?? 0))
+    const succeeded = Math.max(0, Math.round(num(progressObj.succeeded) ?? 0))
+    const failed = Math.max(0, Math.round(num(progressObj.failed) ?? 0))
+    const running = Math.max(0, Math.round(num(progressObj.running) ?? 0))
+    const pending = Math.max(0, Math.round((num(progressObj.pending) ?? 0) + (num(progressObj.ready) ?? 0)))
+    const cancelled = Math.max(0, Math.round((num(progressObj.cancelled) ?? 0) + (num(progressObj.blocked) ?? 0)))
+    const rowCount = num(progressObj.row_count) !== null ? Math.round(num(progressObj.row_count)!) : null
+    const costUsd = Math.max(0, num(progressObj.cost_usd) ?? 0)
+    const status = inferStepStatus(str(item.status) ?? str(progressObj.status), {
+      total,
+      succeeded,
+      failed,
+      running,
+      pending,
+      cancelled,
+    })
+    steps.push({
+      step_id: stepId,
+      type,
+      op,
+      label,
+      description: describeStep(stepObj),
+      status,
+      total,
+      succeeded,
+      failed,
+      running,
+      pending,
+      cancelled,
+      row_count: rowCount,
+      cost_usd: costUsd,
+      reused: reusedSet.has(stepId) || item.reused === true,
+      started_at: str(progressObj.started_at),
+      finished_at: str(progressObj.finished_at),
+    })
+  }
+  return steps
 }
 
-export interface FunnelRow {
-  /** What the row is of: the universe and the filters up to it. Two rows with one key say the same, whichever answer they are read from. */
-  key: string
-  /** Null for the universe. */
-  filter: Filter | null
-  /** Null while the answer on screen is of another list. */
-  answer: FunnelAnswer | null
+function plannedStep(
+  stepId: string,
+  type: string,
+  op: string | null,
+  label: string,
+  description: string | null = null,
+): PlanStepInfo {
+  return {
+    step_id: stepId,
+    type,
+    op,
+    label,
+    description,
+    status: 'pending',
+    total: 0,
+    succeeded: 0,
+    failed: 0,
+    running: 0,
+    pending: 0,
+    cancelled: 0,
+    row_count: null,
+    cost_usd: 0,
+    reused: false,
+    started_at: null,
+    finished_at: null,
+  }
 }
 
 /**
- * The funnel's rows, which are the state's: the universe, then one for each filter, so they are there
- * before any answer is. A row has an answer when the one on screen is of the same universe and the
- * same filters up to it; what a filter left depends on nothing after it, so a filter added at the end
- * leaves every row above it as it was.
+ * A revision's plan as the steps it runs, in plan order, each `pending` until the run reports it. The steps reused
+ * from the parent run (the revision's `reused_step_ids`) come first, done: the plan leaves them out.
  */
-export function funnelRows(asked: Listed, screen: Screen | null): FunnelRow[] {
-  const keys = funnelKeys(asked.tickers, asked.includeUnlisted, asked.filters)
-  const held = screen ? funnelKeys(screen.tickers, screen.includeUnlisted, screen.applied) : []
-  let before: number | null = null
-  return keys.map((key, at) => {
-    const filter = asked.filters[at - 1] ?? null
-    if (!screen || held[at] !== key) return { key, filter, answer: null }
-    if (at === 0) {
-      before = screen.universe
-      return { key, filter, answer: { left: screen.universe, out: null, matches: null, removed: null } }
+export function planSteps(revision: Pick<RevisionRecord, 'compiled_plan' | 'reused_step_ids'> | null): PlanStepInfo[] {
+  const rawSteps =
+    revision?.compiled_plan && Array.isArray(revision.compiled_plan.steps) ? revision.compiled_plan.steps : []
+  const planned: PlanStepInfo[] = []
+  for (const item of rawSteps) {
+    if (!isRecord(item)) continue
+    const stepId = str(item.id)
+    if (!stepId) continue
+    const op = str(item.op)
+    const label = stepLabel({ step_id: stepId, op, type: str(item.type) })
+    planned.push(plannedStep(stepId, str(item.type) ?? 'code', op, label, describeStep(item)))
+  }
+  const inPlan = new Set(planned.map((step) => step.step_id))
+  const reused = [...new Set(revision?.reused_step_ids ?? [])]
+    .filter((stepId) => !inPlan.has(stepId))
+    .map((stepId): PlanStepInfo => ({
+      ...plannedStep(stepId, 'code', null, stepLabel(stepId)),
+      status: 'succeeded',
+      reused: true,
+    }))
+  return [...reused, ...planned]
+}
+
+/**
+ * The plan's steps with the run's progress laid over them by step id (status, counts, rows, cost); a step the run
+ * reports that the plan does not hold is added after them. A reused step stays done unless the run says more.
+ */
+export function mergeStepProgress(plan: readonly PlanStepInfo[], progress: readonly PlanStepInfo[]): PlanStepInfo[] {
+  const reported = new Map(progress.map((step) => [step.step_id, step]))
+  const merged = plan.map((step) => {
+    const report = reported.get(step.step_id)
+    if (!report || (step.reused && report.status === 'pending')) return step
+    return {
+      ...report,
+      label: step.label,
+      description: report.description ?? step.description,
+      reused: step.reused || report.reused,
     }
-    const applied = screen.applied[at - 1]!
-    // A server that does not say what a filter left still says it of two: the first leaves what it matches on its own, the last what passes them all.
-    const left = applied.left ?? (at === 1 ? applied.matches : at === screen.applied.length ? screen.count : null)
-    const out = before !== null && left !== null ? before - left : null
-    before = left
-    return { key, filter, answer: { left, out, matches: applied.matches, removed: applied.removed } }
   })
+  const inPlan = new Set(plan.map((step) => step.step_id))
+  return [...merged, ...progress.filter((step) => !inPlan.has(step.step_id))]
 }
 
-/** One key for the universe and one for each filter, each of everything up to it. */
-function funnelKeys(tickers: string[], includeUnlisted: boolean, filters: Filter[]): string[] {
-  const universe = [readTickers(tickers.join(' ')), includeUnlisted]
-  return [null, ...filters].map((_, at) => JSON.stringify([universe, filters.slice(0, at).map(parts)]))
+function inferStepStatus(
+  explicit: string | null,
+  counts: { total: number; succeeded: number; failed: number; running: number; pending: number; cancelled: number },
+): StepStatus {
+  const norm = explicit?.toLowerCase() ?? ''
+  if (norm === 'succeeded' || norm === 'completed') return 'succeeded'
+  if (norm === 'running') return 'running'
+  if (norm === 'failed' || norm === 'error') return 'failed'
+  if (norm === 'cancelled') return 'cancelled'
+  if (norm === 'partial') return 'partial'
+  if (norm === 'pending' || norm === 'queued' || norm === 'ready') return 'pending'
+  if (counts.running > 0) return 'running'
+  if (counts.total > 0 && counts.succeeded === counts.total && counts.failed === 0 && counts.cancelled === 0)
+    return 'succeeded'
+  if (counts.failed > 0 && counts.succeeded > 0) return 'partial'
+  if (counts.failed > 0) return 'failed'
+  if (counts.cancelled > 0 && counts.pending === 0) return 'cancelled'
+  if (counts.succeeded > 0 && counts.pending > 0) return 'running'
+  return 'pending'
 }
 
-export type RowState = 'done' | 'working' | 'pending'
-
-/**
- * How each row of the funnel is drawn. `answered` rows have an answer and `shown` of them have been
- * shown, since the rows of an answer appear one after another. One row is at work at a time: the next
- * to be shown, or the first one a call is out for (`busy`); when nothing is on its way, none is.
- */
-export function funnelStates(rows: number, answered: number, shown: number, busy: boolean): RowState[] {
-  const done = Math.min(answered, shown)
-  const moving = busy || shown < answered
-  return Array.from({ length: rows }, (_, at) => (at < done ? 'done' : at === done && moving ? 'working' : 'pending'))
-}
-
-/** How far two lists agree from the start. */
-export function commonPrefix(a: readonly string[], b: readonly string[]): number {
-  let n = 0
-  while (n < a.length && n < b.length && a[n] === b[n]) n++
-  return n
-}
-
-/**
- * A company a filter removed, as a row of the funnel names it: its ticker, and the value that did not
- * pass where that is a figure. A dash is a company with no value, which no comparison matches. A
- * sentence of text or a list says too much for a line of names.
- */
-export function removedText(company: Removed, field: Pick<Field, 'kind' | 'unit'> | undefined): string {
-  const who = company.ticker ?? company.name ?? '—'
-  return field?.kind === 'number' || field?.kind === 'date' ? `${who} ${cellText(company.value, field)}` : who
-}
-
-/** How far over the qualitative stage's limit the list is, in the words the view and the orchestrator are told. */
-export function overLimit(screen: Pick<Screen, 'count' | 'max'>): string {
-  if (screen.count === 0) return 'The list is empty: there is nothing to check.'
-  const over = screen.count - screen.max
-  const n = (value: number): string => value.toLocaleString('en-US')
-  return `The list has ${n(screen.count)} companies, ${n(over)} over the ${screen.max} the qualitative stage takes. Narrow it first.`
-}
-
-// The qualitative stage.
-
-/** A criterion's id from its question: the words that say something, as the server's pattern wants them (^[a-z0-9_]{1,40}$), unlike any taken. */
-export function slug(question: string, taken: string[] = []): string {
-  const words = question.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean)
-  // A letter on its own is what an apostrophe left behind.
-  const telling = words.filter((word) => !SMALL_WORDS.has(word) && (word.length > 1 || /\d/.test(word)))
-  // Whole words, up to five, while they fit with room left for a number behind them.
-  let base = ''
-  for (const word of (telling.length > 0 ? telling : words).slice(0, 5)) {
-    if (base && base.length + 1 + word.length > 36) break
-    base = base ? `${base}_${word}` : word.slice(0, 36)
-  }
-  base ||= 'criterion'
-  let id = base
-  for (let n = 2; taken.includes(id); n++) id = `${base}_${n}`
-  return id
-}
-
-const SMALL_WORDS = new Set(
-  'a an and any are as at be been by do does for from has have in is it its of on or that the their this to was were which with company'.split(' '),
-)
-
-/**
- * Whether a run still has to be started. A `run` with no id is the request, from the Run button or
- * from the orchestrator; what a model fills in beside it (a status, an empty id) does not count as
- * started. Only what the view itself leaves does: the server's run id, or a failed start with its reason.
- */
-export function needsStart(criteria: Criterion[] | undefined, run: Run | null | undefined): boolean {
-  return Boolean(criteria?.length) && run !== null && run !== undefined && !run.id && !(run.status === 'error' && run.error)
-}
-
-/**
- * Where the qualitative stage stands, in one word, for the bar and the orchestrator alike. A run asked
- * for with no criteria never starts, and must not read as if it had: that is how a reply came to promise
- * results of a run that did not exist. What a model fills in beside the request counts no more here than in needsStart.
- */
-export type Stage = 'none' | 'no_criteria' | 'starting' | 'running' | 'done' | 'error'
-
-export function stageOf(criteria: Criterion[] | undefined, run: Run | null | undefined): Stage {
-  if (!run) return 'none'
-  if (run.status === 'error' && run.error) return 'error'
-  if (!run.id) return criteria?.length ? 'starting' : 'no_criteria'
-  return run.status === 'done' ? 'done' : 'running'
-}
-
-/** What a started run answers with. */
-export function readStart(text: string): { runId: string; total: number } {
-  const value = parseJson(text)
-  if (typeof value.run_id !== 'string' || !value.run_id) throw new Error('the run did not start: no run id came back')
-  return { runId: value.run_id, total: number(value.total) }
-}
-
-export interface Progress {
-  total: number
-  queued: number
-  running: number
-  error: number
-  pass: number
-  fail: number
-  unclear: number
-  unverified: number
-}
-
-/** One quote of a filing that an answer rests on, already checked by the server. */
-export interface Citation {
-  id: string
-  title: string
-  url: string | null
-  quote: string
-}
-
-export interface CriterionResult {
-  id: string
-  verdict: string
-  rationale: string
-  verification: string
-  confidence: number | null
-  note: string
-  /** Citation ids. */
-  evidence: string[]
-  gathered: { searched: number; judged: number; paragraphs: number; relevant: number } | null
-}
-
-export interface CompanyResult {
-  cik: number
-  ticker: string | null
-  name: string | null
-  status: string
-  /** While it is being read: the step it is in, as the server names it. */
-  step: string | null
-  verdict: Verdict | null
-  error: string | null
-  criteria: CriterionResult[]
-}
-
-/** A run's first phase: its companies' earnings calls are fetched, and no company is read before they are in. Off: the run reads the filings alone. */
-export interface Phase {
-  status: (typeof PHASES)[number]
-  /** Companies looked at, of how many. */
-  done: number
-  total: number
-}
-
-const PHASES = ['fetching', 'done', 'off'] as const
-
-export interface RunSnapshot {
-  status: 'queued' | 'running' | 'done'
-  /** When the run started and ended, by the server's clock, as ISO text. */
-  createdAt: string | null
-  finishedAt: string | null
-  progress: Progress
-  /** Null before the phase starts, and from a server that does not say. */
-  phase: Phase | null
-  criteria: Criterion[]
-  results: CompanyResult[]
-  citations: Record<string, Citation>
-}
-
-/**
- * One get_qualitative_screen answer: its results are the dataset's rows, the rest its meta. Read
- * leniently. A criterion's evidence is a list of citation ids; the citations themselves sit once at the top.
- */
-export function readRun(meta: Record<string, unknown>, rows: Record<string, unknown>[]): RunSnapshot {
-  const citations: Record<string, Citation> = {}
-  for (const entry of Array.isArray(meta.citations) ? meta.citations : []) {
-    const citation = readCitation(entry)
-    if (citation) citations[citation.id] = citation
-  }
-  const results = rows.map((row): CompanyResult => ({
-    cik: number(row.cik),
-    ticker: typeof row.ticker === 'string' ? row.ticker : null,
-    name: typeof row.name === 'string' ? row.name : null,
-    status: typeof row.status === 'string' ? row.status : 'queued',
-    step: typeof row.step === 'string' ? row.step : null,
-    verdict: VERDICTS.includes(row.verdict as Verdict) ? (row.verdict as Verdict) : null,
-    error: typeof row.error === 'string' ? row.error : null,
-    criteria: (Array.isArray(row.criteria) ? row.criteria.filter(isRecord) : []).map((c) => readCriterion(c, citations)),
-  }))
-  const progress = isRecord(meta.progress) ? meta.progress : {}
+export function parseTickerDiff(raw: unknown): TickerDiff | null {
+  if (!isRecord(raw)) return null
+  const against = str(raw.against_run_id)
+  if (!against) return null
   return {
-    status: meta.status === 'done' ? 'done' : meta.status === 'queued' ? 'queued' : 'running',
-    createdAt: typeof meta.created_at === 'string' ? meta.created_at : null,
-    finishedAt: typeof meta.finished_at === 'string' ? meta.finished_at : null,
-    phase: readPhase(meta.earnings_calls),
-    progress: {
-      total: number(progress.total),
-      queued: number(progress.queued),
-      running: number(progress.running),
-      error: number(progress.error),
-      pass: number(progress.pass),
-      fail: number(progress.fail),
-      unclear: number(progress.unclear),
-      unverified: number(progress.unverified),
-    },
-    criteria: (Array.isArray(meta.criteria) ? meta.criteria.filter(isRecord) : [])
-      .filter((c) => typeof c.id === 'string' && typeof c.question === 'string')
-      .map((c) => ({ id: c.id as string, question: c.question as string })),
-    results,
+    against_run_id: against,
+    added_tickers: strArray(raw.added_tickers),
+    removed_tickers: strArray(raw.removed_tickers),
+    retained_count: Math.max(0, Math.round(num(raw.retained_count) ?? 0)),
+  }
+}
+
+export function parseRunStatusPayload(raw: Record<string, unknown>): RunStatusPayload {
+  const revision = parseRevisionRecord(raw.revision)
+  const run = parseRunRecord(raw.run)
+  const rows = Array.isArray(raw.rows) ? raw.rows.filter(isRecord) : []
+  const citations = Array.isArray(raw.citations) ? raw.citations.filter(isRecord) : []
+  return {
+    screen_run_id: str(raw.screen_run_id) ?? run?.screen_run_id ?? null,
+    run,
+    revision,
+    steps: parsePlanSteps(raw.steps, strArray(raw.reused_step_ids)),
+    rows,
     citations,
   }
 }
 
-/** The same answer when it came back as text rather than rows. */
-export function readRunText(text: string): RunSnapshot {
-  const { results, ...meta } = parseJson(text)
-  return readRun(meta, Array.isArray(results) ? results.filter(isRecord) : [])
-}
-
-function readPhase(value: unknown): Phase | null {
-  if (!isRecord(value)) return null
-  const status = PHASES.find((one) => one === value.status)
-  return status ? { status, done: number(value.done), total: number(value.total) } : null
-}
-
-function readCitation(entry: unknown): Citation | null {
-  if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id) return null
-  const url = typeof entry.url === 'string' && entry.url.startsWith('https://') ? entry.url : null
+export function parseResultsPayload(raw: Record<string, unknown>): ResultsPayload {
+  const run = parseRunRecord(raw.run)
+  const rows = Array.isArray(raw.rows) ? raw.rows.filter(isRecord) : []
+  const citations = Array.isArray(raw.citations) ? raw.citations.filter(isRecord) : []
   return {
-    id: entry.id,
-    title: typeof entry.title === 'string' ? entry.title : '',
-    url,
-    quote: typeof entry.quote === 'string' ? entry.quote : '',
+    screen_run_id: str(raw.screen_run_id) ?? run?.screen_run_id ?? null,
+    run,
+    report_status: num(raw.report_status) !== null ? Math.round(num(raw.report_status)!) : null,
+    total_rows: Math.max(rows.length, Math.round(num(raw.total_rows) ?? rows.length)),
+    offset: Math.max(0, Math.round(num(raw.offset) ?? 0)),
+    limit: Math.max(1, Math.round(num(raw.limit) ?? 100)),
+    rows,
+    citations,
+    diff: parseTickerDiff(raw.diff),
   }
 }
 
-function readCriterion(c: Record<string, unknown>, citations: Record<string, Citation>): CriterionResult {
-  // An id with no citation behind it has nothing to show, so it is not kept.
-  const evidence = (Array.isArray(c.evidence) ? c.evidence : []).filter((id): id is string => typeof id === 'string' && id in citations)
-  const gathered = isRecord(c.gathered) ? c.gathered : null
+export function parseStepDetailPayload(raw: Record<string, unknown>): StepDetailPayload {
+  const rows = Array.isArray(raw.rows) ? raw.rows.filter(isRecord) : []
+  const step = isRecord(raw.step) ? raw.step : {}
+  const toolsByKey = new Map<string, { count: number; last: string | null; at: string }>()
+  for (const call of Array.isArray(raw.tool_calls) ? raw.tool_calls.filter(isRecord) : []) {
+    const key = str(call.item_key)
+    if (!key) continue
+    const seen = toolsByKey.get(key) ?? { count: 0, last: null, at: '' }
+    const at = str(call.created_at) ?? ''
+    toolsByKey.set(key, {
+      count: seen.count + 1,
+      last: at >= seen.at ? str(call.tool_name) : seen.last,
+      at: at >= seen.at ? at : seen.at,
+    })
+  }
+  const instances: StepInstance[] = []
+  for (const item of Array.isArray(raw.instances) ? raw.instances.filter(isRecord) : []) {
+    const key = str(item.instance_key)
+    // A code step runs as one instance, `_`: it has no companies of its own.
+    if (!key || key === '_') continue
+    const output = isRecord(item.output_json) ? item.output_json : {}
+    const tools = toolsByKey.get(key)
+    instances.push({
+      key,
+      company: str(item.company) ?? str(output.ticker) ?? str(output.legal_name) ?? key,
+      status: str(item.status) ?? 'pending',
+      note: str(item.error) ?? str(output._notes),
+      cost_usd: Math.max(0, num(item.cost_usd) ?? 0),
+      tool_calls: tools?.count ?? 0,
+      last_tool: tools?.last ?? null,
+      started_at: str(item.started_at),
+      finished_at: str(item.finished_at),
+    })
+  }
+  const order = (i: StepInstance): number => (i.status === 'running' ? 0 : i.finished_at ? 1 : 2)
+  instances.sort(
+    (a, b) =>
+      order(a) - order(b) || (b.finished_at ?? b.started_at ?? '').localeCompare(a.finished_at ?? a.started_at ?? ''),
+  )
   return {
-    id: typeof c.id === 'string' ? c.id : '',
-    verdict: typeof c.verdict === 'string' ? c.verdict : '',
-    rationale: typeof c.rationale === 'string' ? c.rationale : '',
-    verification: typeof c.verification === 'string' ? c.verification : '',
-    confidence: typeof c.confidence === 'number' ? c.confidence : null,
-    note: typeof c.note === 'string' ? c.note : '',
-    evidence,
-    gathered: gathered && {
-      searched: Array.isArray(gathered.searched) ? gathered.searched.length : 0,
-      judged: number(gathered.judged),
-      paragraphs: number(gathered.paragraphs),
-      relevant: Array.isArray(gathered.good) ? gathered.good.length : 0,
-    },
+    run_id: str(raw.run_id),
+    step_id: str(raw.step_id),
+    row_count: Math.max(rows.length, Math.round(num(raw.row_count) ?? rows.length)),
+    rows,
+    description: describeStep(step),
+    instances,
   }
 }
 
-/** The companies with one verdict, by ticker. */
-export function verdictTickers(run: Pick<RunSnapshot, 'results'> | null, verdict: Verdict): string[] {
-  return (run?.results ?? []).flatMap((result) => (result.verdict === verdict && result.ticker ? [result.ticker] : []))
+const PASSAGES_PREAMBLE = 'Start from the pre-retrieved passages in your input row. '
+
+/** What a step was asked to do, in its own words: an agent's question, a search's query. */
+export function describeStep(step: Record<string, unknown>): string | null {
+  const instruction = str(step.instruction)
+  if (instruction) {
+    return instruction
+      .replace(PASSAGES_PREAMBLE, '')
+      .replace(/\s*Read further only to confirm and cite\.$/, '')
+      .trim()
+  }
+  const params = isRecord(step.params) ? step.params : {}
+  const query = str(params.query)
+  if (str(step.op) === 'search_chunks' && query) {
+    const forms = strArray(params.form_types)
+    const since = str(params.since)
+    return `Searching ${forms.length ? forms.join(', ') : 'all'} filings${since ? ` since ${since}` : ''} for “${query}”`
+  }
+  return null
 }
 
-/** The companies that passed, by ticker. The table's rows are the list that was read; only these are what the user asked for. */
-export function passedTickers(run: Pick<RunSnapshot, 'results'> | null): string[] {
-  return verdictTickers(run, 'pass')
+/** How long from `from` to `to` (or `now`): `45s`, `2:31`, `1:02:03`. */
+export function formatElapsed(from: string | null, to: string | null, now: number): string | null {
+  const start = from ? Date.parse(from) : NaN
+  if (Number.isNaN(start)) return null
+  const end = to ? Date.parse(to) : now
+  const total = Math.max(0, Math.floor(((Number.isNaN(end) ? now : end) - start) / 1000))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const sec = total % 60
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
+  if (m > 0) return `${m}:${String(sec).padStart(2, '0')}`
+  return `${sec}s`
 }
 
-/** A company's part of a run is over, as done or as an error. */
-function over(result: Pick<CompanyResult, 'status'>): boolean {
-  return result.status === 'done' || result.status === 'error'
+/** One thing a run's agent (or a step working through items) reported as it worked, from Core's `agent_activity`. */
+export interface CoreActivity {
+  seq: number
+  at: string | null
+  step_id: string
+  /** Who did it: the company (its ticker) a step instance reads, or '' for a step working on its own. */
+  who: string
+  /** What the step instance is working on within itself (a filing), when it reads several at once. */
+  item: string
+  kind: string
+  /** The line a person reads; null for what is not read (token usage, progress). */
+  text: string | null
+  /** For `progress`: how far a step working through items has come. */
+  work: { phase: string; done: number; total: number } | null
+  /** For `done`: how the instance ended. */
+  status: string | null
 }
 
-/**
- * What one read of a run asks for. The first is the whole run, at once, so a panel that comes back to
- * one shows where it is. Each one after waits on the server a few seconds and asks only for the
- * companies not yet over: a company's answers come once, when it finishes, and the app, which keeps
- * every answer it is given, is not handed the whole run again every few seconds. While the earnings
- * calls are fetched no company is read, so none is asked for and the answer is the counts alone.
- */
-export function followArgs(runId: string, seen: RunSnapshot | null, waitSeconds: number): Record<string, unknown> {
-  if (!seen) return { run_id: runId }
-  const reading = seen.phase?.status === 'fetching' ? [] : seen.results.flatMap((result) => (!over(result) && result.ticker ? [result.ticker] : []))
-  return { run_id: runId, wait_seconds: waitSeconds, tickers: reading }
+const THOUGHT_HEADING = /\*\*(.+?)\*\*/
+const LINE_MAX = 110
+
+/** A reasoning summary as one short line: its bold heading, else its first sentence. */
+export function shortLine(text: string): string {
+  const cleaned = text.trim()
+  const heading = THOUGHT_HEADING.exec(cleaned)
+  let line = (heading ? heading[1]! : cleaned.split(/(?<=[.!?])\s|\n/, 1)[0]!).trim().replace(/\.$/, '')
+  if (line.length > LINE_MAX) line = `${line.slice(0, LINE_MAX - 1).trimEnd()}…`
+  return line
 }
 
-/** A run as it was last seen, brought up to date by an answer that holds only some of its companies. */
-export function mergeRun(seen: RunSnapshot, next: RunSnapshot): RunSnapshot {
-  const fresh = new Map(next.results.map((result) => [result.cik, result]))
-  return { ...next, results: seen.results.map((result) => fresh.get(result.cik) ?? result) }
+function quoted(value: unknown): string {
+  const text = str(value)
+  return text ? ` “${text.length > 60 ? `${text.slice(0, 59)}…` : text}”` : ''
 }
 
-/** How many of a run's companies are over, as done or as an error. */
-export function finished(progress: Progress): number {
-  return progress.total - progress.queued - progress.running
+const TOOL_SENTENCES: Record<string, (args: Record<string, unknown>) => string> = {
+  search_chunks: (a) => `Searching filings for${quoted(a.query)}`,
+  list_filings: () => 'Listing its filings',
+  list_sections: () => "Listing a filing's sections",
+  get_section: (a) =>
+    `Reading ${str(a.section) ?? str(a.section_id) ?? 'a section'}${str(a.accession_no) ? ` of ${str(a.accession_no)}` : ''}`,
+  search_concepts: (a) => `Looking up${quoted(a.query)} in the XBRL facts`,
+  get_statement_tree: () => 'Reading its financial statements',
+  get_facts: () => 'Reading reported figures',
+  list_transcripts: () => 'Listing its earnings calls',
+  get_transcript: () => 'Reading an earnings call',
+  get_call_materials: () => 'Reading earnings call slides',
+  get_holdings: () => 'Reading 13F holdings',
+  get_ownership_stakes: () => 'Reading 13D/G stakes',
+  get_insider_transactions: () => 'Reading insider trades',
+  calculate: () => 'Calculating',
 }
 
-/** What a run is doing, in a few words. Its companies' earnings calls come first: no company is read before they are in. */
-export function doingText(run: Pick<RunSnapshot, 'status' | 'progress' | 'phase'>): string {
-  const { progress, phase } = run
-  if (run.status === 'done') return `${progress.total} read`
-  if (phase?.status === 'fetching') return `fetching earnings calls: ${phase.done} of ${phase.total}`
-  return `reading: ${finished(progress)} of ${progress.total}`
-}
-
-/** Where a run is, in one line: what it is doing, then the counts by verdict. */
-export function progressText(run: Pick<RunSnapshot, 'status' | 'progress' | 'phase'>): string {
-  const counts = VERDICTS.map((verdict) => `${run.progress[verdict]} ${verdict}`)
-  if (run.progress.error > 0) counts.push(`${run.progress.error} error`)
-  return `${doingText(run)} · ${counts.join(' · ')}`
-}
-
-/**
- * How long a run has gone, or took, as a clock: 1:42, and 1:02:03 past the hour. It counts from when
- * the server says the run started, so a panel that comes back to a run shows its time and not its
- * own; a clock here that is behind the server's never counts backwards. Null for a run that does not say.
- */
-export function elapsedText(run: Pick<RunSnapshot, 'createdAt' | 'finishedAt'>, now: number): string | null {
-  const from = run.createdAt ? Date.parse(run.createdAt) : NaN
-  const to = run.finishedAt ? Date.parse(run.finishedAt) : now
-  if (!Number.isFinite(from) || !Number.isFinite(to)) return null
-  const seconds = Math.max(0, Math.floor((to - from) / 1000))
-  const two = (value: number): string => String(value).padStart(2, '0')
-  const minutes = Math.floor((seconds % 3600) / 60)
-  return seconds >= 3600 ? `${Math.floor(seconds / 3600)}:${two(minutes)}:${two(seconds % 60)}` : `${minutes}:${two(seconds % 60)}`
-}
-
-/** The steps the server takes a company through while it reads it, in order, as it names them, and the word for each. */
-const READING: [step: string, word: string][] = [
-  ['search', 'search'],
-  ['jev', 'relevance'],
-  ['llm', 'answer'],
-  ['verify', 'verify'],
-]
-
-/** Where a company being read is: how many steps are behind it, of how many, and the word for the one it is in. Null on none yet, and on one this view has not heard of. */
-export function readingAt(step: string | null): { at: number; of: number; word: string } | null {
-  const at = READING.findIndex(([name]) => name === step)
-  return at < 0 ? null : { at, of: READING.length, word: READING[at]![1] }
-}
-
-/** A verification that did not hold, in words; nothing for one that did, or for a claim of absence, which cites nothing. */
-export function verificationMark(verification: string): string | null {
-  if (!verification || verification === 'supports' || verification === 'not_checked') return null
-  if (verification === 'contradicts') return 'The cited evidence contradicts this verdict.'
-  if (verification === 'says_nothing') return 'The cited evidence does not show this.'
-  if (verification === 'uncertain') return 'The verifier was not confident the cited evidence carries this verdict.'
-  return `Verification: ${verification}.`
-}
-
-/** What was searched and read for one criterion, in one line. */
-export function gatheredText(gathered: NonNullable<CriterionResult['gathered']>): string {
-  const n = (count: number, one: string, many: string): string => `${count.toLocaleString('en-US')} ${count === 1 ? one : many}`
-  return [
-    `${n(gathered.searched, 'search', 'searches')} made`,
-    `${n(gathered.judged, 'passage', 'passages')} judged`,
-    `${n(gathered.paragraphs, 'paragraph', 'paragraphs')} read`,
-    `${gathered.relevant.toLocaleString('en-US')} relevant`,
-  ].join(', ')
-}
-
-/**
- * The open company's evidence as text a model can quote. The first line names what it is, since a
- * citation of the panel takes that line as its title; each quote is followed by its marker, [^id],
- * which the chat resolves against the citations of the same tool result.
- */
-export function evidenceText(company: CompanyResult, questions: Criterion[], citations: Record<string, Citation>, runId: string): string {
-  const name = company.name ? ` (${company.name})` : ''
-  const lines = [`Screener evidence for ${company.ticker ?? `CIK ${company.cik}`}${name}, qualitative run ${runId}: ${company.verdict ?? company.status}`]
-  if (company.error) lines.push('', `Error: ${company.error}`)
-  for (const c of company.criteria) {
-    const question = questions.find((q) => q.id === c.id)?.question
-    const confidence = c.confidence === null ? '' : `, confidence ${c.confidence.toFixed(2)}`
-    lines.push('', `## ${c.id}${question ? `: ${question}` : ''}`, `Verdict: ${c.verdict} (verification: ${c.verification || 'none'}${confidence})`)
-    if (c.rationale) lines.push(`Rationale: ${c.rationale}`)
-    if (c.note) lines.push(`Note: ${c.note}`)
-    for (const id of c.evidence) {
-      const citation = citations[id]
-      if (citation) lines.push(`- "${citation.quote}" [^${citation.id}]${citation.title ? ` (${citation.title})` : ''}`)
+/** What an `agent_activity` payload says, as a short sentence; null for what a person does not read. */
+export function activitySentence(a: Record<string, unknown>): string | null {
+  switch (str(a.kind)) {
+    case 'thinking':
+      return 'Thinking'
+    case 'thought':
+      return str(a.text) ? shortLine(str(a.text)!) : null
+    case 'tool': {
+      const tool = str(a.tool) ?? 'a tool'
+      const describe = TOOL_SENTENCES[tool]
+      return describe ? describe(isRecord(a.args) ? a.args : {}) : `Calling ${tool}`
     }
-    if (c.gathered) lines.push(`Retrieval: ${gatheredText(c.gathered)}.`)
+    case 'tool_error':
+      return `${str(a.tool) ?? 'A tool'} failed: ${shortLine(str(a.error) ?? 'unknown error')}`
+    case 'stage':
+      return str(a.text) ? shortLine(str(a.text)!) : null
+    case 'done': {
+      const status = str(a.status) ?? 'done'
+      const verification = str(a.verification)
+      return verification ? `Finished: ${status}, ${verification}` : `Finished: ${status}`
+    }
+    default:
+      return null
+  }
+}
+
+/** A session event's Core activity for run `screenRunId`, or null when it is not one. */
+export function coreActivity(event: SessionEvent, screenRunId: string | null): CoreActivity | null {
+  if (event.kind !== 'core_agent_activity' || !screenRunId || event.payload.screen_run_id !== screenRunId) return null
+  const data = isRecord(event.payload.data) ? event.payload.data : {}
+  const a = isRecord(data.payload) ? data.payload : {}
+  const stepId = str(a.step_id)
+  if (!stepId) return null
+  const instance = str(a.instance_key)
+  const done = num(a.done)
+  const total = num(a.total)
+  return {
+    seq: event.seq,
+    at: str(data.created_at) ?? event.at ?? null,
+    step_id: stepId,
+    who: str(a.ticker) ?? (instance && instance !== '_' ? instance : ''),
+    item: str(a.item) ?? '',
+    kind: str(a.kind) ?? '',
+    text: activitySentence(a),
+    work:
+      str(a.kind) === 'progress' && done !== null && total !== null
+        ? { phase: str(a.phase) ?? 'working', done, total }
+        : null,
+    status: str(a.status),
+  }
+}
+
+/** What a run's activity shows: the latest lines, what each worker is on now, and how far each step has come. */
+/** One worker of a run: a step reading one company (or working on its own), and every line it reported. */
+export interface RunWorker {
+  key: string
+  step_id: string
+  /** The company's ticker, or '' for a step working on its own. */
+  who: string
+  /** Every line it reported, in order. */
+  lines: CoreActivity[]
+  /** Its `done` line, once it has finished. */
+  done: CoreActivity | null
+}
+
+export interface RunActivity {
+  runId: string | null
+  /** Each worker by step and company, in the order they first reported. */
+  workers: Record<string, RunWorker>
+  work: Record<string, { phase: string; done: number; total: number }>
+}
+
+export function emptyRunActivity(runId: string | null): RunActivity {
+  return { runId, workers: {}, work: {} }
+}
+
+/** `activity` with `items` (in order) added, each line to its worker's own stream. */
+export function foldRunActivity(activity: RunActivity, items: readonly CoreActivity[]): RunActivity {
+  if (items.length === 0) return activity
+  const workers = { ...activity.workers }
+  const work = { ...activity.work }
+  for (const a of items) {
+    if (a.work) {
+      work[a.step_id] = a.work
+      continue
+    }
+    if (a.text === null) continue
+    const key = `${a.step_id}|${a.who}`
+    const before = workers[key] ?? { key, step_id: a.step_id, who: a.who, lines: [], done: null }
+    workers[key] = { ...before, lines: [...before.lines, a], done: a.kind === 'done' ? a : before.done }
+  }
+  return { ...activity, workers, work }
+}
+
+/** A worker's stream as it reads: "Thinking" only as its latest line, where it says what it is doing now. */
+export function streamLines(lines: readonly CoreActivity[]): CoreActivity[] {
+  return lines.filter((a, i) => a.kind !== 'thinking' || i === lines.length - 1)
+}
+
+/** What a worker is doing now: its latest action, not its thinking between actions. */
+export function workerDoing(worker: RunWorker): string {
+  for (let i = worker.lines.length - 1; i >= 0; i -= 1) {
+    const a = worker.lines[i]!
+    if (a.kind !== 'thinking' && a.kind !== 'done' && a.text) return a.text
+  }
+  return 'Thinking'
+}
+
+/** How a worker ended, from its `done` line: "found, verified". */
+export function workerResult(worker: RunWorker): string | null {
+  return worker.done?.text ? worker.done.text.replace(/^Finished: /, '') : null
+}
+
+/** How far a step has come, as the shares of its bar: done, under way (running or queued), and failed. */
+export function stepBar(
+  step: PlanStepInfo,
+  work: { done: number; total: number } | null,
+): { done: number; active: number; failed: number } {
+  if (work && work.total > 0 && step.status === 'running') {
+    const done = Math.min(1, work.done / work.total)
+    return { done, active: 1 - done, failed: 0 }
+  }
+  const total = Math.max(1, step.total)
+  if (step.status === 'succeeded') return { done: 1, active: 0, failed: 0 }
+  return {
+    done: step.succeeded / total,
+    active: step.status === 'running' ? (step.running + step.pending) / total || 1 - step.succeeded / total : 0,
+    failed: step.failed / total,
+  }
+}
+
+export function parseCitationPassage(raw: Record<string, unknown>, fallbackLocator = ''): CitationPassage {
+  const rawUrl = str(raw.source_url) ?? str(raw.url)
+  const safeUrl = rawUrl && (rawUrl.startsWith('https://') || rawUrl.startsWith('http://')) ? rawUrl : null
+  const quote =
+    (typeof raw.text === 'string' && raw.text) ||
+    (typeof raw.quote === 'string' && raw.quote) ||
+    (typeof raw.passage === 'string' && raw.passage) ||
+    ''
+  return {
+    locator: str(raw.locator) ?? fallbackLocator,
+    kind: str(raw.kind),
+    title: str(raw.title) ?? str(raw.section_title) ?? str(raw.form_type) ?? 'Source passage',
+    form_type: str(raw.form_type),
+    filed_date: str(raw.filed_date) ?? str(raw.period_end) ?? str(raw.call_date),
+    company: str(raw.company) ?? str(raw.ticker),
+    source_url: safeUrl,
+    before: typeof raw.before === 'string' ? raw.before : '',
+    quote,
+    after: typeof raw.after === 'string' ? raw.after : '',
+  }
+}
+
+// Columns, labels, and formatting.
+
+const HIDDEN_COLUMNS: ReadonlySet<string> = new Set([
+  'issuer_id',
+  'entity_id',
+  'cik',
+  'ticker',
+  'legal_name',
+  'name',
+  '_locators',
+  'sic',
+  'fye',
+])
+
+/**
+ * Infers ordered display columns from result rows.
+ * Excludes identity and internal fields (`issuer_id`, `ticker`, `legal_name`, `_locators`, `sic`, `fye`).
+ * Keeps `sector` visible only when at least one row carries a non-empty sector value.
+ */
+export function inferColumns(rows: readonly RowData[]): string[] {
+  const seen = new Set<string>()
+  const columns: string[] = []
+  let hasInformativeSector = false
+  for (const row of rows) {
+    if (typeof row.sector === 'string' && row.sector.trim() !== '') {
+      hasInformativeSector = true
+    }
+    for (const key of Object.keys(row)) {
+      if (HIDDEN_COLUMNS.has(key) || key.startsWith('_') || seen.has(key)) continue
+      seen.add(key)
+      columns.push(key)
+    }
+  }
+  if (!hasInformativeSector) {
+    return columns.filter((col) => col !== 'sector')
+  }
+  return columns
+}
+
+const COLUMN_ACRONYMS: Record<string, string> = {
+  usd: 'USD',
+  xbrl: 'XBRL',
+  ebitda: 'EBITDA',
+  ebit: 'EBIT',
+  eps: 'EPS',
+  fcf: 'FCF',
+  ocf: 'OCF',
+  roe: 'ROE',
+  roa: 'ROA',
+  roic: 'ROIC',
+  yoy: 'YoY',
+  qoq: 'QoQ',
+  cagr: 'CAGR',
+  ltm: 'LTM',
+  sga: 'SG&A',
+  rnd: 'R&D',
+  sic: 'SIC',
+  sec: 'SEC',
+  cik: 'CIK',
+  fye: 'FYE',
+  pct: '%',
+  inst: 'Inst.',
+  '13f': '13F',
+  '13d': '13D',
+  '13g': '13G',
+  '13dg': '13D/G',
+  txns: 'Txns',
+  lt: 'LT',
+  st: 'ST',
+}
+
+export function columnLabel(col: string): string {
+  const rawParts = col.split('_').filter(Boolean)
+  if (rawParts.length === 0) return col
+  const mapped = rawParts.map((part) => COLUMN_ACRONYMS[part.toLowerCase()] ?? part)
+  if (mapped[0] === rawParts[0]) {
+    mapped[0] = mapped[0]!.charAt(0).toUpperCase() + mapped[0]!.slice(1)
+  }
+  return mapped.join(' ')
+}
+
+const PCT_POINT_COL_RE = /(?:_pct$|^pct_|pct_of_class|insider_pct|inst_pct|ownership_pct)/i
+const NON_USD_SUFFIX_RE =
+  /(?:_pct|_ratio|_margin|_growth|_cagr|_count|_holders|_buyers|_txns|_shares|_multiple|_yield|_date|_days|_years)$/i
+const USD_COL_RE =
+  /(?:_usd$|^(?:revenue|total_revenue|net_revenue|sales|public_float|market_value|market_cap|enterprise_value|cash|total_cash|debt|total_debt|net_debt|ebitda|ebit|operating_income|net_income|gross_profit|free_cash_flow|operating_cash_flow|capex|assets|total_assets|liabilities|stockholders_equity|equity))/i
+const MARGIN_OR_GROWTH_RE = /(?:margin|roe|roa|roic|growth|cagr|yield)/i
+const RATIO_OR_MULTIPLE_RE = /(?:ratio|multiple|leverage|coverage|turnover|_to_)/i
+
+function trimTrailingZero(text: string): string {
+  return text.endsWith('.0') ? text.slice(0, -2) : text
+}
+
+export function formatUsd(value: number): string {
+  const abs = Math.abs(value)
+  const sign = value < 0 ? '-' : ''
+  if (abs >= 1e12) return `${sign}$${(abs / 1e12).toFixed(2)}T`
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`
+  if (abs >= 1e6) return `${sign}$${trimTrailingZero((abs / 1e6).toFixed(1))}M`
+  if (abs >= 1e3) return `${sign}$${trimTrailingZero((abs / 1e3).toFixed(1))}K`
+  return `${sign}$${abs.toFixed(2)}`
+}
+
+function formatPlainNumber(value: number): string {
+  const abs = Math.abs(value)
+  if (abs >= 1e9) return `${(value / 1e9).toFixed(2)}B`
+  if (abs >= 1e6) return `${trimTrailingZero((value / 1e6).toFixed(1))}M`
+  if (Number.isInteger(value)) return value.toLocaleString('en-US')
+  return value.toFixed(2)
+}
+
+/** Formats a table cell cleanly for USD, percentage points, ratio/margin fractions, booleans, and nulls. */
+export function formatCell(col: string, value: unknown): string {
+  if (value === null || value === undefined) return '—'
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No'
+  if (Array.isArray(value)) {
+    const items = value.map((item) => String(item ?? '').trim()).filter(Boolean)
+    return items.length > 0 ? items.join(', ') : '—'
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return '—'
+    if (PCT_POINT_COL_RE.test(col)) {
+      return `${value.toFixed(1)}%`
+    }
+    if (MARGIN_OR_GROWTH_RE.test(col)) {
+      return Math.abs(value) <= 2 ? `${(value * 100).toFixed(1)}%` : `${value.toFixed(1)}%`
+    }
+    if (RATIO_OR_MULTIPLE_RE.test(col)) {
+      return `${value.toFixed(2)}x`
+    }
+    if (USD_COL_RE.test(col) && !NON_USD_SUFFIX_RE.test(col)) {
+      return formatUsd(value)
+    }
+    return formatPlainNumber(value)
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return trimmed === '' ? '—' : trimmed
+  }
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value)
+    } catch {
+      return '—'
+    }
+  }
+  return String(value)
+}
+
+export function cellSign(col: string, value: unknown): 'up' | 'down' | null {
+  if (typeof value === 'boolean') return value ? 'up' : 'down'
+  if (typeof value === 'number' && Number.isFinite(value) && value !== 0) {
+    if (/(?:growth|cagr|margin|roe|roa|roic|change)/i.test(col)) {
+      return value > 0 ? 'up' : 'down'
+    }
+  }
+  return null
+}
+
+export function isNumericColumn(col: string, rows: readonly RowData[]): boolean {
+  if (
+    PCT_POINT_COL_RE.test(col) ||
+    USD_COL_RE.test(col) ||
+    MARGIN_OR_GROWTH_RE.test(col) ||
+    RATIO_OR_MULTIPLE_RE.test(col)
+  ) {
+    return true
+  }
+  for (const row of rows) {
+    const v = row[col]
+    if (v === null || v === undefined) continue
+    return typeof v === 'number'
+  }
+  return false
+}
+
+// Locator extraction.
+
+const LOCATOR_RE = /loc:v1:[a-zA-Z0-9_.:-]+/g
+
+/**
+ * Parses `row._locators` (JSON string or object mapping column -> string[]) into a flat deduplicated
+ * list of `{ column, locator }` entries for the Citation Pane.
+ */
+export function extractRowLocators(row: RowData): RowLocator[] {
+  const raw = row._locators
+  if (raw === null || raw === undefined) return []
+  let parsed: unknown = raw
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed) return []
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      const matches = trimmed.match(LOCATOR_RE) ?? []
+      return dedupeLocators(matches.map((locator) => ({ column: 'source', locator })))
+    }
+  }
+  const collected: RowLocator[] = []
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      if (typeof item === 'string' && item.trim().startsWith('loc:v1:')) {
+        collected.push({ column: 'source', locator: item.trim() })
+      }
+    }
+    return dedupeLocators(collected)
+  }
+  if (isRecord(parsed)) {
+    for (const [column, value] of Object.entries(parsed)) {
+      if (typeof value === 'string') {
+        const matches = value.match(LOCATOR_RE) ?? []
+        for (const locator of matches) collected.push({ column, locator })
+      } else if (Array.isArray(value)) {
+        for (const item of value) {
+          if (typeof item === 'string') {
+            const matches = item.match(LOCATOR_RE) ?? []
+            for (const locator of matches) collected.push({ column, locator })
+          }
+        }
+      }
+    }
+  }
+  return dedupeLocators(collected)
+}
+
+function dedupeLocators(entries: readonly RowLocator[]): RowLocator[] {
+  const seen = new Set<string>()
+  const out: RowLocator[] = []
+  for (const entry of entries) {
+    if (!entry.locator.startsWith('loc:v1:') || seen.has(entry.locator)) continue
+    seen.add(entry.locator)
+    out.push(entry)
+  }
+  return out
+}
+
+// Step labels.
+
+// Step ids end in the first 8 hex digits of the step's content hash; a planner-named step keeps its name before it.
+const STEP_HASH_SUFFIX_RE = /_[0-9a-f]{8}$/
+
+/** A step as Research Core runs it: its name (step 3, or its id without the hash), and its op (`agent` for an agent step). */
+export function stepLabel(
+  step: { step_id: string; op?: string | null; type?: string | null } | string,
+  /** What the panel calls the step (step 3), when it knows the plan; else its id without the hash. */
+  called?: string,
+): string {
+  const stepId = typeof step === 'string' ? step : step.step_id
+  const name = called ?? (stepId.replace(STEP_HASH_SUFFIX_RE, '') || stepId)
+  const op = typeof step === 'string' ? null : (step.op ?? (step.type === 'agent' ? 'agent' : null))
+  return op && op !== name ? `${name} · ${op}` : name
+}
+
+// Citation text publishing for Terminal's assistant (`usePublishText`).
+
+export interface PublishedCitationItem {
+  column?: string
+  citation: CitationPassage
+}
+
+/**
+ * Formats the open company's resolved citations with `[^<locator>]` markers so the assistant
+ * can quote and cite verified passages directly from `panels/<id>/text`.
+ */
+export function citationPublishText(
+  ticker: string,
+  companyName: string | null,
+  citations: readonly (CitationPassage | PublishedCitationItem)[],
+): string {
+  const headerName = companyName ? ` (${companyName})` : ''
+  const lines = [`Screener citations for ${ticker}${headerName}`]
+  if (citations.length === 0) {
+    lines.push('', 'No resolved source passages for this company yet.')
+    return lines.join('\n')
+  }
+  for (const entry of citations) {
+    const citation = 'citation' in entry ? entry.citation : entry
+    const col = 'column' in entry && entry.column ? entry.column : null
+    const metaParts = [citation.form_type, citation.filed_date, citation.title].filter((part): part is string =>
+      Boolean(part && part.trim()),
+    )
+    const heading = col
+      ? `${columnLabel(col)} — ${metaParts.join(' · ') || citation.locator}`
+      : metaParts.join(' · ') || citation.locator
+    lines.push('', `## ${heading}`)
+    if (citation.quote) {
+      lines.push(`"${citation.quote}" [^${citation.locator}]`)
+    } else {
+      lines.push(`[^${citation.locator}]`)
+    }
+    if (citation.source_url) {
+      lines.push(`Source: ${citation.source_url}`)
+    }
   }
   return lines.join('\n')
 }
 
-// What the orchestrator reads.
+// Orchestrator output fitting and summary.
 
-/** What the view publishes: the screen behind the rows on screen, and where the run is. */
-export interface Output {
-  session_id: string | null
-  universe: number
-  count: number
-  /** matches: what the filter passes on its own. left: what remains after it and every one before it, which is what the funnel shows. */
-  applied_filters: (Filter & { matches: number; left?: number })[]
-  /** The tickers on this page, in order. */
-  tickers: string[]
-  unknown_tickers: string[]
-  sort: Sort
-  qualitative_ready: boolean
-  qualitative_max: number
-  /** status is a Stage. earnings_calls: the run's first phase, once it has started. passed: the tickers with a pass, once there are results; the rows above are only the list that was read. */
-  qualitative?: { run_id: string | null; status: string; progress: Progress | null; earnings_calls?: Phase; passed?: string[]; error?: string }
-  open: string
-}
+export const OUTPUT_MAX_BYTES = 4096
 
-/** The filters as the output carries them: what each left, as the funnel shows it, and not whom it removed, which is a company's worth of names for every filter. */
-export function publishedFilters(screen: Pick<Screen, 'applied'> | null): Output['applied_filters'] {
-  return (screen?.applied ?? []).map(({ removed: _removed, left, ...filter }) => (left === null ? filter : { ...filter, left }))
-}
-
-/** The app takes 4,096 bytes of output: the tickers at the end of the page give way first. */
-export const OUTPUT_BYTES = 3800
-
+/**
+ * Guarantees `JSON.stringify(out)` stays strictly within Terminal's 4,096-byte UTF-8 budget.
+ * Trims `tickers` first, then `last_reply`, then `steps`, then diff lists and secondary arrays.
+ */
 export function fitOutput(output: Output): Output {
-  let fitted = output
-  while (fitted.tickers.length > 0 && byteLength(JSON.stringify(fitted)) > OUTPUT_BYTES) {
-    fitted = { ...fitted, tickers: fitted.tickers.slice(0, Math.floor(fitted.tickers.length * 0.8)) }
+  let fitted: Output = {
+    ...output,
+    tickers: [...output.tickers],
+    columns: [...output.columns],
+    steps: [...output.steps],
+    reused_step_ids: [...output.reused_step_ids],
+    activated_skills: [...output.activated_skills],
+    diff: output.diff
+      ? {
+          ...output.diff,
+          added_tickers: [...output.diff.added_tickers],
+          removed_tickers: [...output.diff.removed_tickers],
+        }
+      : null,
   }
+
+  while (fitted.tickers.length > 0 && byteLength(JSON.stringify(fitted)) > OUTPUT_MAX_BYTES) {
+    const nextLen = Math.floor(fitted.tickers.length * 0.7)
+    fitted = { ...fitted, tickers: fitted.tickers.slice(0, nextLen === fitted.tickers.length ? nextLen - 1 : nextLen) }
+  }
+
+  while (fitted.last_reply.length > 0 && byteLength(JSON.stringify(fitted)) > OUTPUT_MAX_BYTES) {
+    const target = Math.floor(fitted.last_reply.length * 0.6)
+    fitted = {
+      ...fitted,
+      last_reply: target <= 1 ? '' : `${fitted.last_reply.slice(0, target - 1)}…`,
+    }
+  }
+
+  while (fitted.guide_step.length > 0 && byteLength(JSON.stringify(fitted)) > OUTPUT_MAX_BYTES) {
+    const target = Math.floor(fitted.guide_step.length * 0.6)
+    fitted = { ...fitted, guide_step: target <= 1 ? '' : `${fitted.guide_step.slice(0, target - 1)}…` }
+  }
+
+  while (fitted.steps.length > 0 && byteLength(JSON.stringify(fitted)) > OUTPUT_MAX_BYTES) {
+    fitted = { ...fitted, steps: fitted.steps.slice(0, -1) }
+  }
+
+  while (
+    fitted.diff &&
+    (fitted.diff.added_tickers.length > 0 || fitted.diff.removed_tickers.length > 0) &&
+    byteLength(JSON.stringify(fitted)) > OUTPUT_MAX_BYTES
+  ) {
+    fitted = {
+      ...fitted,
+      diff: {
+        ...fitted.diff,
+        added_tickers: fitted.diff.added_tickers.slice(0, Math.floor(fitted.diff.added_tickers.length * 0.5)),
+        removed_tickers: fitted.diff.removed_tickers.slice(0, Math.floor(fitted.diff.removed_tickers.length * 0.5)),
+      },
+    }
+  }
+
+  while (fitted.reused_step_ids.length > 0 && byteLength(JSON.stringify(fitted)) > OUTPUT_MAX_BYTES) {
+    fitted = { ...fitted, reused_step_ids: fitted.reused_step_ids.slice(0, -1) }
+  }
+
+  while (fitted.columns.length > 0 && byteLength(JSON.stringify(fitted)) > OUTPUT_MAX_BYTES) {
+    fitted = { ...fitted, columns: fitted.columns.slice(0, -1) }
+  }
+
+  if (fitted.error && byteLength(JSON.stringify(fitted)) > OUTPUT_MAX_BYTES) {
+    const budget = Math.max(0, fitted.error.length - (byteLength(JSON.stringify(fitted)) - OUTPUT_MAX_BYTES) - 4)
+    fitted = { ...fitted, error: budget > 1 ? `${fitted.error.slice(0, budget - 1)}…` : null }
+  }
+
   return fitted
 }
 
-/** The one line the model's map carries: how many pass, of how many, behind which screen, and where the run is. */
 export function summarize(state: Partial<State>, output: Partial<Output>): string {
-  const n = (value: number | undefined): string => (value ?? 0).toLocaleString('en-US')
-  const filters = state.filters ?? []
-  const parts = [`Screener: ${n(output.count)} of ${n(output.universe)} pass`]
-  if (filters.length > 0) parts[0] += ` ${filters.length} filter${filters.length === 1 ? '' : 's'}`
-  if (state.tickers?.length) parts.push(`own list of ${state.tickers.length}`)
-  const sort = state.sort ?? DEFAULT_SORT
-  parts.push(`sort ${sort.field} ${sort.dir}`)
-  const q = output.qualitative
-  if (q) {
-    const progress = q.progress
-    parts.push(
-      q.status === 'error'
-        ? `qualitative run failed: ${q.error ?? 'unknown error'}`
-        : progress
-          ? `qualitative run ${q.status}: ${progressText({ status: q.status === 'done' ? 'done' : 'running', progress, phase: q.earnings_calls ?? null })}`
-          : q.status === 'no_criteria'
-            ? 'a qualitative run was asked for but NOT started: state.criteria is empty'
-            : `qualitative run ${q.status}`,
-    )
-  } else if (output.qualitative_ready) parts.push('ready for the qualitative stage')
-  if (output.open) parts.push(`evidence open for ${output.open}`)
-  return parts.join(', ')
+  const parts: string[] = []
+  const label = output.title ? `Screener: "${output.title}"` : 'Screener'
+  parts.push(output.version ? `${label} (v${output.version})` : label)
+
+  if (output.guide_status === 'working') {
+    parts.push(output.guide_step ? `Guide working: ${output.guide_step}` : 'Guide working')
+  } else if (output.run_status) {
+    parts.push(`run ${output.run_status}`)
+  } else if (output.lifecycle_status) {
+    parts.push(output.lifecycle_status)
+  } else if (state.prompt) {
+    parts.push('drafting prompt')
+  } else {
+    parts.push('ready for a prompt')
+  }
+
+  if (typeof output.matched_count === 'number') {
+    parts.push(`${output.matched_count.toLocaleString('en-US')} match${output.matched_count === 1 ? '' : 'es'}`)
+  }
+
+  if (output.steps && output.steps.length > 0) {
+    const done = output.steps.filter((step) => step.status === 'succeeded').length
+    parts.push(`${done}/${output.steps.length} steps done`)
+  }
+
+  if (output.reused_step_ids && output.reused_step_ids.length > 0) {
+    parts.push(`${output.reused_step_ids.length} reused step${output.reused_step_ids.length === 1 ? '' : 's'}`)
+  }
+
+  if (output.inspect_step_id) {
+    parts.push(`inspecting ${stepLabel(output.inspect_step_id)}`)
+  }
+
+  if (output.open_ticker) {
+    parts.push(`citations open for ${output.open_ticker}`)
+  }
+
+  if (output.error) {
+    parts.push(`error: ${output.error}`)
+  }
+
+  return parts.join(' · ')
 }
 
-// Small things.
+// Small pure helpers.
 
-function parseJson(text: string): Record<string, unknown> {
+function parseJsonObject(text: string): Record<string, unknown> {
   try {
-    const value: unknown = JSON.parse(text)
-    return isRecord(value) ? value : {}
+    const parsed: unknown = JSON.parse(text)
+    return isRecord(parsed) ? parsed : {}
   } catch {
     return {}
   }
-}
-
-function strings(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
-}
-
-function number(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** A filter by what it says, whatever order its keys were written in. */
-function parts(filter: Filter): unknown[] {
-  return [filter.field, filter.op, filter.value ?? null]
+function str(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed === '' ? null : trimmed
 }
 
-function same(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b)
+function num(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return null
 }
 
-/** A product or a quotient without the digits floating point adds at the end: 15.3 / 100 is 0.153. */
-function clean(value: number): number {
-  return Number(value.toPrecision(12))
+function strArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.map((item) => (typeof item === 'string' ? item.trim() : '')).filter((item) => item.length > 0)
 }
 
-function byteLength(text: string): number {
+export function byteLength(text: string): number {
   return new TextEncoder().encode(text).length
 }
