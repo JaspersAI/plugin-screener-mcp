@@ -187,6 +187,8 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const [resultsNonce, setResultsNonce] = useState<number>(0)
   const [stepDetail, setStepDetail] = useState<StepDetailPayload | null>(null)
   const [stepLoading, setStepLoading] = useState<boolean>(false)
+  // Why the shown step could not be read: the step's own, so it goes when another step (or none) is shown.
+  const [stepError, setStepError] = useState<{ stepId: string; message: string } | null>(null)
 
   // What the panel itself is doing (checking a plan, starting a run), and since when.
   const [busy, setBusy] = useState<{ text: string; since: string } | null>(null)
@@ -732,8 +734,9 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         )
         if (!live) return
         setStepDetail(parseStepDetailPayload(raw))
+        setStepError(null)
       } catch (err) {
-        if (live) setError(errorMessage(err))
+        if (live) setStepError({ stepId: shownStepId, message: errorMessage(err) })
       } finally {
         if (live) setStepLoading(false)
       }
@@ -1229,6 +1232,9 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
               detail={stepDetail?.step_id === shownStep.step_id ? stepDetail : null}
               now={now}
             />
+          )}
+          {inspectStepId && stepError?.stepId === shownStepId && (
+            <div className="sc-banner-error">{stepError.message}</div>
           )}
           {error && <div className="sc-banner-error">{error}</div>}
           {showLive && <WorkCards cards={workCards} now={now} />}
