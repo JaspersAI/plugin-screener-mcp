@@ -1073,6 +1073,9 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const totalPages = Math.max(1, Math.ceil(totalRows / PAGE_SIZE))
   const hasNext = !inspectStepId && (page + 1) * PAGE_SIZE < totalRows
   const revisionHasRun = activeRevision !== null && runs.some((r) => r.revision_id === activeRevision.revision_id)
+  // The Guide's plan waits for the person to agree to it (or change it) before it runs.
+  const planWaiting =
+    activeRevision !== null && !revisionHasRun && !showLive && !inspectStepId && workingTurnId === null && !runIsActive
   const inspectedLabel = inspectStepId
     ? (funnelSteps.find((s) => s.step_id === inspectStepId)?.label ?? stepLabel(inspectStepId))
     : ''
@@ -1205,6 +1208,26 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
           )}
           {error && <div className="sc-banner-error">{error}</div>}
           {showLive && <WorkCards cards={workCards} now={now} />}
+          {planWaiting && (
+            <section className="sc-ready" aria-label="The plan, waiting to run">
+              <div className="sc-label">Plan ready · not run yet</div>
+              {lastReply && <p className="sc-ready-text">{lastReply}</p>}
+              <div className="sc-ready-actions">
+                <button
+                  type="button"
+                  className="sc-btn sc-primary"
+                  disabled={busy !== null}
+                  onClick={() => void handleRunSteps(null)}
+                >
+                  Run
+                </button>
+                <button type="button" className="sc-btn" onClick={() => setEditorOpen(true)}>
+                  Edit plan
+                </button>
+                <span className="sc-status">Or say what to change in the room’s chat.</span>
+              </div>
+            </section>
+          )}
 
           {!inspectStepId && resultsPayload?.diff && (
             <div className="sc-diff-strip">
@@ -1225,7 +1248,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
             </div>
           )}
 
-          {!showLive && (
+          {!showLive && !planWaiting && (
           <Table
             rows={displayedRows}
             columns={displayedColumns}

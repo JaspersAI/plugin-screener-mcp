@@ -673,6 +673,29 @@
   color: var(--jaspers-destructive, #dc2626);
 }
 
+.sc-ready {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  overflow-y: auto;
+}
+
+.sc-ready-text {
+  margin: 0;
+  max-width: 90ch;
+  line-height: 1.5;
+  white-space: pre-line;
+}
+
+.sc-ready-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .sc-banner-error {
   margin: 8px 12px 0;
   padding: 6px 10px;
