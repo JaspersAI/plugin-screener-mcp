@@ -11,7 +11,7 @@ import {
 import { EvidencePane, type ResolvedLocatorState } from './Evidence'
 import { LivePanel, type FeedLine } from './LivePanel'
 import { RunBoard, type PlanCard } from './RunBoard'
-import { draftOf, type Draft } from './draft'
+import { draftForRun, draftOf, planForRun, planOf, type Step } from './steps'
 import { PlanEditor } from './PlanEditor'
 import { StepActivity } from './StepActivity'
 import { Table } from './Table'
@@ -532,14 +532,19 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     [bridge, showRun],
   )
 
-  // Run the plan as the editor left it: a changed plan is saved as a new revision (`screen_edit`), which runs
-  // reusing the steps that did not change; an unchanged one that has not run runs as it is.
-  const handleRunDraft = useCallback(
-    async (draft: Draft, changed: boolean): Promise<void> => {
+  const savedSteps = useMemo(() => planOf(activeRevision, revisions), [activeRevision, revisions])
+
+  // Run the steps as the editor left them: changed steps are saved as a new revision (`screen_edit`) whose custom
+  // plan names the steps that did not change by the ids they ran with, so the run reuses them; unchanged steps that
+  // have not run run as they are.
+  const handleRunSteps = useCallback(
+    async (edited: Step[] | null): Promise<void> => {
       if (!sessionId || !activeRevision) return
       setError(null)
       try {
-        if (!changed) {
+        const steps = edited ? planForRun(savedSteps, edited) : null
+        const draft = draftOf(activeRevision)
+        if (!steps || !draft) {
           setBusyAction('Starting the run')
           await startRun(sessionId, activeRevision.revision_id)
           return
@@ -551,7 +556,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
           {
             session_id: sessionId,
             parent_revision_id: activeRevision.revision_id,
-            draft_spec: draft,
+            draft_spec: draftForRun(draft, steps),
             ...(runId ? { parent_run_id: runId } : {}),
           },
           { fresh: true },
@@ -567,7 +572,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         setBusyAction(null)
       }
     },
-    [activeRevision, bridge, runId, sessionId, setBusyAction, startRun],
+    [activeRevision, bridge, runId, savedSteps, sessionId, setBusyAction, startRun],
   )
 
   const handleCancelRun = useCallback(async (): Promise<void> => {
@@ -1143,10 +1148,10 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         {!guideFolded && (
           <PlanEditor
             key={activeRevision?.revision_id ?? 'none'}
-            saved={draftOf(activeRevision)}
+            saved={savedSteps}
             hasRun={revisionHasRun}
             canRun={busy === null && workingTurnId === null && !runIsActive}
-            onRun={(draft, changed) => void handleRunDraft(draft, changed)}
+            onRun={(edited) => void handleRunSteps(edited)}
           />
         )}
 

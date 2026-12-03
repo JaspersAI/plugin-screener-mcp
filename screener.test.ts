@@ -141,7 +141,7 @@ describe('parseRunResult and typed payload decoders', () => {
     })
     assert.equal(statusPayload.steps.length, 2)
     assert.equal(statusPayload.steps[0]!.status, 'succeeded')
-    assert.equal(statusPayload.steps[0]!.label, 'Universe')
+    assert.equal(statusPayload.steps[0]!.label, 'u · resolve_universe')
     assert.equal(statusPayload.steps[0]!.reused, true)
     assert.equal(statusPayload.steps[1]!.status, 'running')
     assert.equal(statusPayload.steps[1]!.reused, false)
@@ -283,24 +283,11 @@ describe('extractRowLocators', () => {
 })
 
 describe('stepLabel and reuse detection', () => {
-  it('maps content-addressed Core step prefixes to plain-English labels', () => {
-    assert.equal(stepLabel('u_a1b2c3d4'), 'Universe')
-    assert.equal(stepLabel('pf_a1b2c3d4'), 'Public float')
-    assert.equal(stepLabel('qf_a1b2c3d4'), 'XBRL facts')
-    assert.equal(stepLabel('h13f_a1b2c3d4'), '13F holdings')
-    assert.equal(stepLabel('s13d_a1b2c3d4'), '13D/13G stakes')
-    assert.equal(stepLabel('ins_a1b2c3d4'), 'Insiders')
-    assert.equal(stepLabel('sh_a1b2c3d4'), 'Shares out')
-    assert.equal(stepLabel('own_a1b2c3d4'), 'Ownership %')
-    assert.equal(stepLabel('flt_a1b2c3d4'), 'Quant filter')
-    assert.equal(stepLabel('sem_a1b2c3d4'), 'Semantic search')
-    assert.equal(stepLabel('sem_top_a1b2c3d4'), 'Top candidates')
-    assert.equal(stepLabel('sem_gap_a1b2c3d4'), 'Semantic gap')
-    assert.equal(stepLabel('qal_a1b2c3d4'), 'Qualitative read')
-    assert.equal(stepLabel('qgap_a1b2c3d4'), 'Qualitative gap')
-    assert.equal(stepLabel('quni_a1b2c3d4'), 'Qualitative union')
-    assert.equal(stepLabel('col_a1b2c3d4'), 'Qualitative columns')
-    assert.equal(stepLabel('out_a1b2c3d4'), 'Final output')
+  it('names a step as Core runs it: its id without the hash, and its op', () => {
+    assert.equal(stepLabel('sem_top_a1b2c3d4'), 'sem_top')
+    assert.equal(stepLabel({ step_id: 'sem_top_a1b2c3d4', op: 'compute' }), 'sem_top · compute')
+    assert.equal(stepLabel({ step_id: 'qal_a1b2c3d4', type: 'agent' }), 'qal · agent')
+    assert.equal(stepLabel({ step_id: 'compute', op: 'compute' }), 'compute')
   })
 
   it('marks reused steps from reused_step_ids', () => {
@@ -557,12 +544,10 @@ describe('the plan\'s steps and their progress', () => {
         ['moat_12345678', 'pending', false],
       ],
     )
-    assert.equal(steps[0]!.label, 'Resolve universe')
-    assert.equal(steps[1]!.label, 'Query facts')
+    assert.equal(steps[0]!.label, 'universe · resolve_universe')
+    assert.equal(steps[1]!.label, 'facts · query_facts')
     assert.equal(steps[2]!.type, 'agent')
-    assert.ok(steps[2]!.label.startsWith('Read the latest 10-K'))
-    assert.ok(steps[2]!.label.endsWith('…'))
-    assert.ok(steps[2]!.label.length <= 60)
+    assert.equal(steps[2]!.label, 'moat · agent')
     assert.deepEqual(planSteps(null), [])
     assert.deepEqual(planSteps(revision(null)), [])
   })
@@ -576,9 +561,9 @@ describe('the plan\'s steps and their progress', () => {
     assert.deepEqual(
       fromEdit.map((s) => [s.step_id, s.label, s.status, s.reused]),
       [
-        ['u_1111aaaa', 'Universe', 'succeeded', true],
-        ['flt_2222bbbb', 'Quant filter', 'succeeded', true],
-        ['qal_9999cccc', 'Qualitative read', 'pending', false],
+        ['u_1111aaaa', 'u', 'succeeded', true],
+        ['flt_2222bbbb', 'flt', 'succeeded', true],
+        ['qal_9999cccc', 'qal · agent', 'pending', false],
       ],
     )
   })
@@ -609,16 +594,16 @@ describe('the plan\'s steps and their progress', () => {
         ['extra_00000000', 'pending', false],
       ],
     )
-    assert.equal(merged[1]!.label, 'Resolve universe')
+    assert.equal(merged[1]!.label, 'universe · resolve_universe')
     assert.equal(merged[1]!.row_count, 5120)
     assert.equal(merged[3]!.succeeded, 12)
     assert.equal(merged[3]!.cost_usd, 0.31)
     assert.deepEqual(mergeStepProgress([], progress), progress)
   })
 
-  it('labels a planner-named step by its name when it has no op', () => {
-    assert.equal(stepLabel('insider_buys_a1b2c3d4'), 'Insider buys')
-    assert.equal(stepLabel({ step_id: 'calc_a1b2c3d4', op: 'compute' }), 'Compute')
+  it('labels a planner-named step by its name, and its op when it has one', () => {
+    assert.equal(stepLabel('insider_buys_a1b2c3d4'), 'insider_buys')
+    assert.equal(stepLabel({ step_id: 'calc_a1b2c3d4', op: 'compute' }), 'calc · compute')
   })
 })
 

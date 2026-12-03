@@ -532,7 +532,7 @@ export function parsePlanSteps(rawSteps: unknown, reusedStepIds: readonly string
     if (!stepId) continue
     const type = str(stepObj.type) ?? 'code'
     const op = str(stepObj.op)
-    const label = stepLabel({ step_id: stepId, op, instruction: str(stepObj.instruction) })
+    const label = stepLabel({ step_id: stepId, op, type })
     const total = Math.max(0, Math.round(num(progressObj.total) ?? 0))
     const succeeded = Math.max(0, Math.round(num(progressObj.succeeded) ?? 0))
     const failed = Math.max(0, Math.round(num(progressObj.failed) ?? 0))
@@ -613,7 +613,7 @@ export function planSteps(revision: Pick<RevisionRecord, 'compiled_plan' | 'reus
     const stepId = str(item.id)
     if (!stepId) continue
     const op = str(item.op)
-    const label = stepLabel({ step_id: stepId, op, instruction: str(item.instruction) })
+    const label = stepLabel({ step_id: stepId, op, type: str(item.type) })
     planned.push(plannedStep(stepId, str(item.type) ?? 'code', op, label, describeStep(item)))
   }
   const inPlan = new Set(planned.map((step) => step.step_id))
@@ -1202,55 +1202,15 @@ function dedupeLocators(entries: readonly RowLocator[]): RowLocator[] {
 
 // Step labels.
 
-const STEP_PREFIX_LABELS: readonly [prefix: string, label: string][] = [
-  ['sem_top_', 'Top candidates'],
-  ['sem_gap_', 'Semantic gap'],
-  ['h13f_agg_', '13F holdings'],
-  ['s13d_agg_', '13D/13G stakes'],
-  ['ins_agg_', 'Insiders'],
-  ['ev_agg_', 'Filing events'],
-  ['u_', 'Universe'],
-  ['pf_', 'Public float'],
-  ['qf_', 'XBRL facts'],
-  ['h13f_', '13F holdings'],
-  ['s13d_', '13D/13G stakes'],
-  ['ins_', 'Insiders'],
-  ['ev_', 'Filing events'],
-  ['sh_', 'Shares out'],
-  ['own_', 'Ownership %'],
-  ['flt_', 'Quant filter'],
-  ['sem_', 'Semantic search'],
-  ['qal_', 'Qualitative read'],
-  ['qgap_', 'Qualitative gap'],
-  ['quni_', 'Qualitative union'],
-  ['col_', 'Qualitative columns'],
-  ['out_', 'Final output'],
-  ['pass_', 'Reused output'],
-]
-
-const STEP_INSTRUCTION_MAX_CHARS = 60
 // Step ids end in the first 8 hex digits of the step's content hash; a planner-named step keeps its name before it.
 const STEP_HASH_SUFFIX_RE = /_[0-9a-f]{8}$/
 
-/**
- * What a step does, as a person reads it: the compiler's step kind by id prefix, else an agent step's instruction,
- * else its op, else its planner-given name.
- */
-export function stepLabel(step: { step_id: string; op?: string | null; instruction?: string | null } | string): string {
+/** A step as Research Core runs it: its id without the hash, and its op (`agent` for an agent step). */
+export function stepLabel(step: { step_id: string; op?: string | null; type?: string | null } | string): string {
   const stepId = typeof step === 'string' ? step : step.step_id
-  const op = typeof step === 'string' ? null : (step.op ?? null)
-  const instruction = typeof step === 'string' ? null : (step.instruction ?? null)
-  const lower = stepId.toLowerCase()
-  for (const [prefix, label] of STEP_PREFIX_LABELS) {
-    if (lower.startsWith(prefix)) return label
-  }
-  if (instruction) {
-    return instruction.length > STEP_INSTRUCTION_MAX_CHARS
-      ? `${instruction.slice(0, STEP_INSTRUCTION_MAX_CHARS - 1).trimEnd()}…`
-      : instruction
-  }
-  if (op) return columnLabel(op)
-  return columnLabel(stepId.replace(STEP_HASH_SUFFIX_RE, ''))
+  const name = stepId.replace(STEP_HASH_SUFFIX_RE, '') || stepId
+  const op = typeof step === 'string' ? null : (step.op ?? (step.type === 'agent' ? 'agent' : null))
+  return op && op !== name ? `${name} · ${op}` : name
 }
 
 // Citation text publishing for Terminal's assistant (`usePublishText`).

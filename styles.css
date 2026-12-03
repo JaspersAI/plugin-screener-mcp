@@ -131,8 +131,8 @@
 /* Plan editor (left) */
 
 .sc-editor {
-  flex: 0 0 320px;
-  width: 320px;
+  flex: 0 0 360px;
+  width: 360px;
   min-width: 240px;
   max-width: 42%;
   display: flex;
@@ -153,14 +153,6 @@
   color: var(--jaspers-muted-foreground, #737373);
 }
 
-.sc-ed-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px 10px;
-  border-bottom: 1px solid var(--jaspers-border, #e5e5e5);
-}
-
 .sc-label {
   display: block;
   margin-bottom: 0;
@@ -170,90 +162,166 @@
   letter-spacing: 0.04em;
 }
 
-.sc-ed-title {
-  font-weight: 600;
+.sc-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 
-.sc-ed-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-
-.sc-ed-field {
+.sc-step {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+  gap: 5px;
+  padding: 8px 10px 10px;
+  border-bottom: 1px solid var(--jaspers-border, #e5e5e5);
+  border-left: 2px solid transparent;
 }
 
-.sc-ed-field-label {
-  font-size: 11px;
-  color: var(--jaspers-muted-foreground, #737373);
+.sc-step-agent {
+  border-left-color: var(--sc-active);
 }
 
-.sc-ed-row {
+.sc-step-head {
   display: flex;
-  align-items: center;
-  gap: 4px;
+  align-items: baseline;
+  gap: 6px;
   min-width: 0;
 }
 
-.sc-ed-row-name {
-  flex: 1 1 auto;
+.sc-step-n {
+  flex: 0 0 auto;
+  min-width: 14px;
+  color: var(--jaspers-muted-foreground, #737373);
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-step-id {
+  flex: 0 1 auto;
   min-width: 0;
+  font-family: var(--jaspers-font-mono, ui-monospace, monospace);
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.sc-ed-block {
+.sc-step-op {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 1px solid var(--jaspers-border, #e5e5e5);
+  color: var(--jaspers-muted-foreground, #737373);
+  font-family: var(--jaspers-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+}
+
+.sc-step-agent .sc-step-op {
+  border-color: var(--sc-active);
+  color: var(--sc-active);
+}
+
+.sc-step-tools {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 2px;
+  margin-left: auto;
+  opacity: 0.5;
+}
+
+.sc-step:hover .sc-step-tools,
+.sc-step:focus-within .sc-step-tools {
+  opacity: 1;
+}
+
+.sc-icon-btn {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  background: none;
+  color: var(--jaspers-muted-foreground, #737373);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.sc-icon-btn:hover:not(:disabled) {
+  border-color: var(--jaspers-border, #e5e5e5);
+  color: var(--jaspers-foreground, #171717);
+}
+
+.sc-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.sc-step-refs {
+  padding-left: 20px;
+  color: var(--jaspers-muted-foreground, #737373);
+  font-family: var(--jaspers-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+}
+
+.sc-step-body {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
-.sc-ed-block + .sc-ed-block {
-  padding-top: 6px;
-  border-top: 1px dashed var(--jaspers-border, #e5e5e5);
+.sc-step-body .sc-input {
+  padding: 1px 5px;
 }
 
-.sc-ed-add {
-  padding-top: 6px;
-  border-top: 1px dashed var(--jaspers-border, #e5e5e5);
+.sc-ed-param {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
-.sc-ed-add .sc-btn {
+.sc-ed-param-wide {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+.sc-ed-param-name {
+  color: var(--jaspers-muted-foreground, #737373);
+  font-family: var(--jaspers-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-ed-param > .sc-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.sc-ed-param > input[type='checkbox'] {
   align-self: flex-start;
 }
 
-.sc-ed-op {
-  flex: 0 0 auto;
-  width: 76px;
+.sc-ed-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
 }
 
-.sc-ed-num {
-  width: 100%;
-  min-width: 0;
-  font-variant-numeric: tabular-nums;
+.sc-ed-bad {
+  border-color: var(--jaspers-destructive, #dc2626);
 }
 
-.sc-ed-row .sc-ed-num {
-  flex: 0 1 84px;
-  width: 84px;
+.sc-ed-add-step {
+  display: flex;
+  gap: 4px;
+  padding: 8px 10px;
 }
 
-.sc-ed-metric,
-.sc-ed-grow {
+.sc-ed-add-step .sc-input {
   flex: 1 1 auto;
   min-width: 0;
-}
-
-.sc-ed-hint {
-  flex: 0 0 auto;
-  font-size: 11px;
-  color: var(--jaspers-muted-foreground, #737373);
-  font-variant-numeric: tabular-nums;
 }
 
 .sc-ed-text {
