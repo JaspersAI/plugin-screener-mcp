@@ -532,118 +532,148 @@
   white-space: nowrap;
 }
 
-/* Who is working on what now, and everything so far */
+/* Every worker as a card with its own stream */
 
-.sc-live {
+.sc-work {
   flex: 1 1 auto;
   min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-}
-
-.sc-live-now,
-.sc-live-feed {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  min-height: 0;
-  padding: 10px 12px;
-}
-
-.sc-live-now {
-  border-right: 1px solid var(--jaspers-border, #e5e5e5);
-}
-
-.sc-live-empty {
-  color: var(--jaspers-muted-foreground, #737373);
-}
-
-.sc-now-list,
-.sc-feed {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  min-height: 0;
+  padding: 8px 10px;
   overflow-y: auto;
 }
 
-.sc-now-row {
+.sc-wcards {
   display: grid;
-  grid-template-columns: minmax(48px, auto) minmax(0, 1fr) auto;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sc-wcard {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--jaspers-border, #e5e5e5);
+  background: var(--jaspers-muted, #fafafa);
+}
+
+.sc-wcard-working {
+  border-color: color-mix(in srgb, var(--sc-active) 55%, var(--jaspers-border, #e5e5e5));
+}
+
+.sc-wcard-done,
+.sc-wcard-failed {
+  opacity: 0.7;
+}
+
+.sc-wcard-head {
+  display: flex;
   align-items: baseline;
-  column-gap: 10px;
-  padding: 5px 0;
-  border-bottom: 1px dashed var(--jaspers-border, #e5e5e5);
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--jaspers-border, #e5e5e5);
 }
 
-.sc-now-who {
+.sc-wcard-title {
+  flex: 0 0 auto;
   font-weight: 700;
+}
+
+.sc-wcard-working .sc-wcard-title {
   color: var(--sc-active);
-  white-space: nowrap;
 }
 
-.sc-now-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sc-now-time {
+.sc-wcard-step {
+  flex: 0 1 auto;
+  min-width: 0;
   color: var(--jaspers-muted-foreground, #737373);
-  font-variant-numeric: tabular-nums;
-}
-
-.sc-feed {
   font-family: var(--jaspers-font-mono, ui-monospace, monospace);
-  font-size: 12px;
-}
-
-.sc-feed-line {
-  display: grid;
-  grid-template-columns: 8ch minmax(0, 16ch) minmax(0, 1fr);
-  column-gap: 10px;
-  padding: 2px 0;
-}
-
-.sc-feed-time {
-  color: var(--jaspers-muted-foreground, #737373);
-}
-
-.sc-feed-who {
-  color: var(--sc-active);
+  font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.sc-feed-text {
-  word-break: break-word;
-}
-
-.sc-feed-thinking .sc-feed-text,
-.sc-feed-thought .sc-feed-text {
+.sc-wcard-time {
+  flex: 0 0 auto;
+  margin-left: auto;
   color: var(--jaspers-muted-foreground, #737373);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.sc-feed-thought .sc-feed-text {
-  font-style: italic;
-}
-
-.sc-feed-stage .sc-feed-text {
-  color: #b45309;
-}
-
-.sc-feed-done .sc-feed-text {
+.sc-wcard-done .sc-wcard-time {
   color: var(--jaspers-positive, #15803d);
 }
 
-.sc-feed-error .sc-feed-text {
+.sc-wcard-failed .sc-wcard-time {
   color: var(--jaspers-destructive, #dc2626);
 }
 
-.sc-feed-plan .sc-feed-who {
-  color: var(--jaspers-foreground, #171717);
-  font-weight: 700;
+.sc-wcard-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 8px 0;
+  color: var(--jaspers-muted-foreground, #737373);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sc-wcard-stream {
+  height: 132px;
+  margin: 0;
+  padding: 4px 8px 6px;
+  list-style: none;
+  overflow-y: auto;
+  font-family: var(--jaspers-font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.sc-wline {
+  display: grid;
+  grid-template-columns: 8ch minmax(0, 1fr);
+  column-gap: 8px;
+}
+
+.sc-wline-time {
+  color: var(--jaspers-muted-foreground, #737373);
+}
+
+.sc-wline-text {
+  word-break: break-word;
+}
+
+.sc-wline-thinking .sc-wline-text,
+.sc-wline-thought .sc-wline-text {
+  color: var(--jaspers-muted-foreground, #737373);
+}
+
+.sc-wline-thought .sc-wline-text {
+  font-style: italic;
+}
+
+.sc-wline-thinking:last-child .sc-wline-text {
+  animation: sc-pulse 1.2s ease-in-out infinite;
+}
+
+.sc-wline-stage .sc-wline-text {
+  color: #b45309;
+}
+
+.sc-wline-done .sc-wline-text {
+  color: var(--jaspers-positive, #15803d);
+}
+
+.sc-wline-error .sc-wline-text {
+  color: var(--jaspers-destructive, #dc2626);
 }
 
 .sc-banner-error {
@@ -1091,7 +1121,7 @@ th.sc-cite-col {
     --sc-active: #60a5fa;
   }
 
-  .sc-feed-stage .sc-feed-text {
+  .sc-wline-stage .sc-wline-text {
     color: #fbbf24;
   }
 
@@ -1106,7 +1136,8 @@ th.sc-cite-col {
 
 @media (prefers-reduced-motion: reduce) {
   .sc-card-running .sc-card-mark::before,
-  .sc-bar-live {
+  .sc-bar-live,
+  .sc-wline-thinking:last-child .sc-wline-text {
     animation: none;
   }
 

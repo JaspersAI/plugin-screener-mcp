@@ -898,25 +898,33 @@ export function coreActivity(event: SessionEvent, screenRunId: string | null): C
 }
 
 /** What a run's activity shows: the latest lines, what each worker is on now, and how far each step has come. */
+/** One worker of a run: a step reading one company (or working on its own), and every line it reported. */
+export interface RunWorker {
+  key: string
+  step_id: string
+  /** The company's ticker, or '' for a step working on its own. */
+  who: string
+  /** Every line it reported, in order. */
+  lines: CoreActivity[]
+  /** Its `done` line, once it has finished. */
+  done: CoreActivity | null
+}
+
 export interface RunActivity {
   runId: string | null
-  feed: CoreActivity[]
-  /** The latest line of each worker still working, by step, instance, and item. */
-  now: Record<string, CoreActivity>
+  /** Each worker by step and company, in the order they first reported. */
+  workers: Record<string, RunWorker>
   work: Record<string, { phase: string; done: number; total: number }>
 }
 
-export const FEED_MAX = 400
-
 export function emptyRunActivity(runId: string | null): RunActivity {
-  return { runId, feed: [], now: {}, work: {} }
+  return { runId, workers: {}, work: {} }
 }
 
-/** `activity` with `items` (in order) added: the feed keeps its latest lines, a worker leaves `now` once done. */
+/** `activity` with `items` (in order) added, each line to its worker's own stream. */
 export function foldRunActivity(activity: RunActivity, items: readonly CoreActivity[]): RunActivity {
   if (items.length === 0) return activity
-  const feed = [...activity.feed]
-  const now = { ...activity.now }
+  const workers = { ...activity.workers }
   const work = { ...activity.work }
   for (const a of items) {
     if (a.work) {
@@ -924,12 +932,21 @@ export function foldRunActivity(activity: RunActivity, items: readonly CoreActiv
       continue
     }
     if (a.text === null) continue
-    feed.push(a)
-    const key = `${a.step_id}|${a.who}|${a.item}`
-    if (a.kind === 'done') delete now[key]
-    else now[key] = a
+    const key = `${a.step_id}|${a.who}`
+    const before = workers[key] ?? { key, step_id: a.step_id, who: a.who, lines: [], done: null }
+    workers[key] = { ...before, lines: [...before.lines, a], done: a.kind === 'done' ? a : before.done }
   }
-  return { ...activity, feed: feed.slice(-FEED_MAX), now, work }
+  return { ...activity, workers, work }
+}
+
+/** A worker's stream as it reads: "Thinking" only as its latest line, where it says what it is doing now. */
+export function streamLines(lines: readonly CoreActivity[]): CoreActivity[] {
+  return lines.filter((a, i) => a.kind !== 'thinking' || i === lines.length - 1)
+}
+
+/** How a worker ended, from its `done` line: "found, verified". */
+export function workerResult(worker: RunWorker): string | null {
+  return worker.done?.text ? worker.done.text.replace(/^Finished: /, '') : null
 }
 
 /** How far a step has come, as the shares of its bar: done, under way (running or queued), and failed. */

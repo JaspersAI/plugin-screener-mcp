@@ -9,7 +9,7 @@ import {
   type PanelRef,
 } from '@jaspers-ai/sdk'
 import { EvidencePane, type ResolvedLocatorState } from './Evidence'
-import { LivePanel, type FeedLine } from './LivePanel'
+import { WorkCards, type CardLine, type WorkCard } from './WorkCards'
 import { RunBoard, type PlanCard } from './RunBoard'
 import { draftForRun, draftOf, planForRun, planOf, planPublishText, type Step } from './steps'
 import { PlanEditor } from './PlanEditor'
@@ -20,6 +20,8 @@ import {
   coreActivity,
   emptyRunActivity,
   foldRunActivity,
+  streamLines,
+  workerResult,
   eventsTouchRun,
   extractRowLocators,
   fitOutput,
@@ -768,49 +770,72 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   const activity = runId ? (runActivity[runId] ?? null) : null
   const stepLabelOf = useMemo(() => new Map(funnelSteps.map((s) => [s.step_id, s.label])), [funnelSteps])
 
-  // Who is working on what now: the Guide while it plans, then each company a running step reads.
-  const workingLines = useMemo((): FeedLine[] => {
-    const lines: FeedLine[] = []
-    if (planCard?.state === 'live') {
-      lines.push({ key: 'plan', at: planNotes.at(-1)?.at ?? planCard.from, who: 'Plan', text: planCard.text, tone: 'plan' })
+  // Every worker as a card with its own stream: the planning, each company a step reads, and a step working on its
+  // own; the ones working first.
+  const workCards = useMemo((): WorkCard[] => {
+    const cards: WorkCard[] = []
+    if (planCard && planShown) {
+      cards.push({
+        key: 'plan',
+        title: 'Plan',
+        step: null,
+        state: planCard.state === 'live' ? 'working' : planCard.state === 'error' ? 'failed' : 'done',
+        result: null,
+        from: planCard.from,
+        to: planCard.to,
+        lines: planNotes.map((n) => ({ key: `g${n.seq}`, at: n.at, text: n.text, tone: n.kind === 'error' ? 'error' : 'plan' })),
+        progress: null,
+      })
     }
-    const runningSteps = funnelSteps.filter((s) => s.status === 'running')
-    const running = new Set(runningSteps.map((s) => s.step_id))
+    const statusOf = new Map(funnelSteps.map((step) => [step.step_id, step.status]))
     const reporting = new Set<string>()
-    for (const [key, a] of Object.entries(activity?.now ?? {})) {
-      if (!running.has(a.step_id)) continue
-      reporting.add(a.step_id)
-      lines.push({ key, at: a.at, who: a.who || stepLabelOf.get(a.step_id) || a.step_id, text: a.text ?? '', tone: 'tool' })
+    for (const worker of Object.values(activity?.workers ?? {})) {
+      reporting.add(worker.step_id)
+      const stepStatus = statusOf.get(worker.step_id)
+      const ended = worker.done !== null || (stepStatus !== undefined && stepStatus !== 'running' && stepStatus !== 'pending')
+      const failed = worker.done?.status === 'failed' || worker.done?.status === 'error'
+      const label = stepLabelOf.get(worker.step_id) ?? worker.step_id
+      cards.push({
+        key: worker.key,
+        title: worker.who || label,
+        step: worker.who ? label : null,
+        state: !ended ? 'working' : failed ? 'failed' : 'done',
+        result: workerResult(worker),
+        from: worker.lines[0]?.at ?? null,
+        to: worker.lines.at(-1)?.at ?? null,
+        lines: streamLines(worker.lines).map(
+          (a): CardLine => ({
+            key: `a${a.seq}`,
+            at: a.at,
+            text: a.text ?? '',
+            tone:
+              a.kind === 'tool_error'
+                ? 'error'
+                : a.kind === 'done' || a.kind === 'thought' || a.kind === 'stage' || a.kind === 'thinking'
+                  ? a.kind
+                  : 'tool',
+          }),
+        ),
+        progress: activity?.work[worker.step_id] ?? null,
+      })
     }
-    // A step working on its own (a filing search) is on the list as itself, with how far it has come.
-    for (const step of runningSteps) {
-      if (reporting.has(step.step_id)) continue
-      const work = activity?.work[step.step_id]
-      const text = work
-        ? `${work.phase} ${work.done.toLocaleString('en-US')} of ${work.total.toLocaleString('en-US')}`
-        : (step.description ?? 'Working')
-      lines.push({ key: `step:${step.step_id}`, at: step.started_at, who: step.label, text, tone: 'tool' })
+    // A step working on its own that says nothing but how far it has come (a filing search) is a card of its own.
+    for (const step of funnelSteps) {
+      if (step.status !== 'running' || reporting.has(step.step_id)) continue
+      cards.push({
+        key: `step:${step.step_id}`,
+        title: step.label,
+        step: null,
+        state: 'working',
+        result: null,
+        from: step.started_at,
+        to: null,
+        lines: step.description ? [{ key: 'asked', at: step.started_at, text: step.description, tone: 'stage' }] : [],
+        progress: activity?.work[step.step_id] ?? null,
+      })
     }
-    return lines
-  }, [activity, funnelSteps, planCard, planNotes, stepLabelOf])
-
-  // Everything done so far, in order: the planning, then what each step and company reported.
-  const feedLines = useMemo((): FeedLine[] => {
-    const lines: FeedLine[] = []
-    if (planShown) {
-      for (const step of planNotes) {
-        lines.push({ key: `g${step.seq}`, at: step.at, who: 'Plan', text: step.text, tone: step.kind === 'error' ? 'error' : 'plan' })
-      }
-    }
-    for (const a of activity?.feed ?? []) {
-      const label = stepLabelOf.get(a.step_id) ?? a.step_id
-      const tone: FeedLine['tone'] =
-        a.kind === 'tool_error' ? 'error' : a.kind === 'done' ? 'done' : a.kind === 'thought' ? 'thought' : a.kind === 'stage' ? 'stage' : a.kind === 'thinking' ? 'thinking' : 'tool'
-      lines.push({ key: `a${a.seq}`, at: a.at, who: a.who || label, text: a.text ?? '', tone })
-    }
-    if (error) lines.push({ key: 'error', at: null, who: 'Error', text: error, tone: 'error' })
-    return lines
-  }, [activity, error, planShown, planNotes, stepLabelOf])
+    return [...cards.filter((c) => c.state === 'working'), ...cards.filter((c) => c.state !== 'working')]
+  }, [activity, funnelSteps, planCard, planNotes, planShown, stepLabelOf])
 
   const showLive = !inspectStepId && (planCard?.state === 'live' || runIsActive)
 
@@ -1174,8 +1199,8 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
           {inspectStepId && shownStep && (
             <StepActivity step={shownStep} detail={stepDetail?.step_id === shownStep.step_id ? stepDetail : null} now={now} />
           )}
-          {showLive && <LivePanel working={workingLines} feed={feedLines} now={now} />}
-          {!showLive && error && <div className="sc-banner-error">{error}</div>}
+          {error && <div className="sc-banner-error">{error}</div>}
+          {showLive && <WorkCards cards={workCards} now={now} />}
 
           {!inspectStepId && resultsPayload?.diff && (
             <div className="sc-diff-strip">

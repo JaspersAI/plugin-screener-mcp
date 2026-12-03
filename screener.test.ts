@@ -14,6 +14,8 @@ import {
   coreActivity,
   emptyRunActivity,
   foldRunActivity,
+  streamLines,
+  workerResult,
   shortLine,
   stepBar,
   guideStep,
@@ -701,7 +703,7 @@ describe('what a run\'s agents are doing, as Core reports it', () => {
     assert.equal(sweep?.who, '')
   })
 
-  it('keeps each company\'s latest action while it works, and lets it go when it is done', () => {
+  it('keeps each company\'s own stream of what it did, and how it ended', () => {
     const items = [
       { step_id: 'q', instance_key: '1', ticker: 'NVDA', kind: 'thinking' },
       { step_id: 'q', instance_key: '2', ticker: 'MSFT', kind: 'tool', tool: 'get_transcript' },
@@ -711,9 +713,26 @@ describe('what a run\'s agents are doing, as Core reports it', () => {
       { step_id: 's', instance_key: '_', kind: 'progress', phase: 'searching', done: 3, total: 9 },
     ].map((p, i) => coreActivity(activityEvent(i + 1, p), 'run_1')!)
     const folded = foldRunActivity(emptyRunActivity('run_1'), items)
-    assert.deepEqual(Object.values(folded.now).map((a) => [a.who, a.text]), [['NVDA', 'Searching filings for “guidance”']])
-    assert.equal(folded.feed.length, 4, 'usage and progress are not lines')
+    const nvda = folded.workers['q|NVDA']!
+    const msft = folded.workers['q|MSFT']!
+    assert.deepEqual(Object.keys(folded.workers), ['q|NVDA', 'q|MSFT'])
+    assert.deepEqual(nvda.lines.map((a) => a.text), ['Thinking', 'Searching filings for “guidance”'], 'usage is not a line')
+    assert.equal(nvda.done, null)
+    assert.equal(msft.done?.status, 'succeeded')
+    assert.equal(msft.lines.length, 2)
     assert.deepEqual(folded.work.s, { phase: 'searching', done: 3, total: 9 })
+  })
+
+  it('shows Thinking only as a worker\'s latest line, and how it ended', () => {
+    const lines = [
+      { kind: 'thinking', text: 'Thinking' },
+      { kind: 'tool', text: 'Reading an earnings call' },
+      { kind: 'thinking', text: 'Thinking' },
+    ].map((p, i) => ({ seq: i, at: null, step_id: 'q', who: 'NVDA', item: '', work: null, status: null, ...p }))
+    assert.deepEqual(streamLines(lines).map((a) => a.text), ['Reading an earnings call', 'Thinking'])
+    assert.deepEqual(streamLines(lines.slice(0, 2)).map((a) => a.text), ['Reading an earnings call'])
+    const done = { ...lines[0]!, kind: 'done', text: 'Finished: found, verified', status: 'found' }
+    assert.equal(workerResult({ key: 'q|NVDA', step_id: 'q', who: 'NVDA', lines, done }), 'found, verified')
   })
 
   it('fills a step\'s bar from its counts, or from the progress it reports', () => {
