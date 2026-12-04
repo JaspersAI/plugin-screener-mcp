@@ -187,7 +187,6 @@ export interface State {
   diffAgainstRunId: string | null
   inspectStepId: string | null
   sort: SortSpec | null
-  page: number
   openTicker: string
   openLocator: string
   planShown: boolean

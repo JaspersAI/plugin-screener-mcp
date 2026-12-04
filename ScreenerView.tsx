@@ -67,7 +67,6 @@ import {
 import './styles.css'
 
 const CONNECTION_ID = 'screener-mcp/jaspers'
-const PAGE_SIZE = 100
 /** How often a running step's companies are read again while it is shown. */
 const STEP_READ_EVERY_MS = 3000
 // A Guide turn and a run report a step every few seconds; read the session's events often enough that each shows
@@ -143,7 +142,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     initial.inspectStepId ?? null,
   )
   const [sort, setSort] = usePanelState<SortSpec | null>(panel, 'sort', initial.sort ?? null)
-  const [page, setPage] = usePanelState<number>(panel, 'page', initial.page ?? 0)
   const [openTicker, setOpenTicker] = usePanelState<string>(panel, 'openTicker', initial.openTicker ?? '')
   const [openLocator, setOpenLocator] = usePanelState<string>(panel, 'openLocator', initial.openLocator ?? '')
   const [editorOpen, setEditorOpen] = usePanelState<boolean>(panel, 'planShown', initial.planShown ?? false)
@@ -359,7 +357,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         runId: screenRunId,
         ...(targetRevisionId ? { revisionId: targetRevisionId } : {}),
         inspectStepId: null,
-        page: 0,
         ...patch,
       }),
     [writeState],
@@ -652,8 +649,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         const args: Record<string, unknown> = {
           session_id: sessionId,
           screen_run_id: runId,
-          limit: PAGE_SIZE,
-          offset: page * PAGE_SIZE,
         }
         if (sort) {
           args.sort_by = sort.column
@@ -669,9 +664,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
         if (parsed.run) {
           setRuns((prev) => upsertById(prev, parsed.run!, (r) => r.screen_run_id))
         }
-        if (page > 0 && page * PAGE_SIZE >= parsed.total_rows) {
-          setPage(0)
-        }
       } catch (err) {
         if (!live) return
         const msg = errorMessage(err)
@@ -686,7 +678,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
     return () => {
       live = false
     }
-  }, [bridge, connReady, sessionId, runId, inspectStepId, page, sort, diffAgainstRunId, resultsNonce, setPage])
+  }, [bridge, connReady, sessionId, runId, inspectStepId, sort, diffAgainstRunId, resultsNonce])
 
   // A clock for live lines' time, ticking only while something is planning, running, or being done.
   const [now, setNow] = useState<number>(() => Date.now())
@@ -728,7 +720,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
             session_id: sessionId,
             screen_run_id: runId,
             step_id: shownStepId,
-            limit: PAGE_SIZE,
           },
           { fresh: true },
         )
@@ -1029,7 +1020,7 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
 
   function handleSort(column: string): void {
     const nextDir: 'asc' | 'desc' = sort?.column === column && sort.direction === 'desc' ? 'asc' : 'desc'
-    void writeState({ sort: { column, direction: nextDir }, page: 0 })
+    void writeState({ sort: { column, direction: nextDir } })
   }
 
   function handleSelectRevision(nextRevisionId: string): void {
@@ -1038,7 +1029,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       revisionId: nextRevisionId,
       runId: latestRunForRev,
       inspectStepId: null,
-      page: 0,
     })
   }
 
@@ -1054,7 +1044,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
       runId: nextRunId,
       ...(targetRun ? { revisionId: targetRun.revision_id } : {}),
       inspectStepId: null,
-      page: 0,
     })
   }
 
@@ -1091,8 +1080,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
   }
 
   const totalRows = inspectStepId ? (stepDetail?.row_count ?? displayedRows.length) : (resultsPayload?.total_rows ?? 0)
-  const totalPages = Math.max(1, Math.ceil(totalRows / PAGE_SIZE))
-  const hasNext = !inspectStepId && (page + 1) * PAGE_SIZE < totalRows
   const revisionHasRun = activeRevision !== null && runs.some((r) => r.revision_id === activeRevision.revision_id)
   // The Guide's plan waits for the person to agree to it (or change it) before it runs.
   const planWaiting =
@@ -1298,25 +1285,6 @@ function Screener({ panel, initial }: { panel: PanelRef; initial: Partial<State>
             />
           )}
 
-          <footer className="sc-bar sc-foot">
-            <button
-              type="button"
-              className="sc-btn"
-              disabled={inspectStepId !== null || page === 0}
-              onClick={() => setPage(page - 1)}
-            >
-              Prev
-            </button>
-            <button
-              type="button"
-              className="sc-btn"
-              disabled={inspectStepId !== null || !hasNext}
-              onClick={() => setPage(page + 1)}
-            >
-              Next
-            </button>
-            <span className="sc-status">{inspectStepId ? 'Step rows' : `Page ${page + 1} of ${totalPages}`}</span>
-          </footer>
         </main>
 
         {openTicker && (
