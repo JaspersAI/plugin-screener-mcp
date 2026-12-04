@@ -26,8 +26,6 @@ const StateSchema = z.object({
   inspectStepId: z.string().nullable().default(null),
   /** Server-backed sort specification. */
   sort: SortSchema.nullable().default(null),
-  /** Zero-based results page index. */
-  page: z.number().int().min(0).default(0),
   /** Ticker whose Citation Pane is open; empty for none. */
   openTicker: z.string().default(''),
   /** Focused loc:v1 citation locator inside the open Citation Pane; empty for none. */

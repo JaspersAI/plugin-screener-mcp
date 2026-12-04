@@ -35,11 +35,6 @@
   padding-right: 40px;
 }
 
-.sc-foot {
-  border-bottom: 0;
-  border-top: 1px solid var(--jaspers-border, #e5e5e5);
-}
-
 .sc-title {
   font-weight: 600;
   max-width: 240px;
